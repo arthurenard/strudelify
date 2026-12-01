@@ -2,21 +2,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { verifyBytes } from './cloudflare-verify-response.mjs';
 const base = (process.env.SITE_URL || 'https://strudelify.pages.dev').replace(/\/$/, '');
 const dist = path.resolve(import.meta.dirname, '../packages/web/dist');
 const index = JSON.parse(fs.readFileSync(path.join(dist,'db/index.json'),'utf8'));
 const build = JSON.parse(fs.readFileSync(path.join(dist,'db/build.json'),'utf8'));
 assert.ok(build.songs >= 13622 && build.scores >= 3261, 'Full catalogue required');
 if (process.env.GITHUB_SHA) assert.equal(build.commit, process.env.GITHUB_SHA);
-const hash = (b) => createHash('sha256').update(b).digest('hex');
 const checked = [];
 async function same(file, urlPath = file) {
-  const response = await fetch(`${base}/${urlPath}`);
-  assert.equal(response.status, 200, `${urlPath}: HTTP status`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  assert.equal(hash(bytes), hash(fs.readFileSync(path.join(dist,file))), `${file}: deployed hash`);
-  checked.push({path:urlPath, status:response.status, sha256:hash(bytes), finalUrl:response.url});
+  const { response, sha256 } = await verifyBytes(`${base}/${urlPath}`, fs.readFileSync(path.join(dist,file)), file);
+  checked.push({path:urlPath, status:response.status, sha256, finalUrl:response.url});
   return response;
 }
 const home = await same('index.html','');

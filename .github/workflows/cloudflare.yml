@@ -37,7 +37,7 @@ jobs:
           python-version: '3.12'
       - run: npm ci
       - run: npm run check
-      - run: node --test tools/cloudflare-publish.test.mjs
+      - run: node --test tools/cloudflare-publish.test.mjs tools/cloudflare-verify.test.mjs
       - name: Rebuild the complete catalogue and website from source
         # Dataset mirrors sometimes reset a reused connection. Verified downloads
         # are retained, so a retry resumes rather than discarding successful work.
