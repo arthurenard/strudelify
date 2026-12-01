@@ -205,13 +205,16 @@ export function letterOf(name: string): string {
 export const LETTERS = [...'abcdefghijklmnopqrstuvwxyz', '0-9', 'other'];
 const letterLabel = (l: string) => (l === 'other' ? 'Other' : l.toUpperCase());
 
-/** The frame of a plain page: the site's header and footer, its stylesheet and a CSP without scripts. */
+/** Public Cloudflare beacon token, not an account credential. Tracks pageviews, not playback or searches. */
+export const ANALYTICS_SCRIPT = `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"cdf6ef2808de41bbab80357ad14a4b69"}'></script>`;
+
+/** The frame of a plain page: only the cookieless analytics script is allowed to execute. */
 function plainPage(p: { css: string; site: string | null; path: string; title: string; description: string; data?: unknown; body: string }): string {
   return `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src https://static.cloudflareinsights.com; connect-src https://cloudflareinsights.com; object-src 'none'; base-uri 'self'; form-action 'self'" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>${esc(p.title)}</title>
     <meta name="color-scheme" content="dark" />
@@ -220,6 +223,7 @@ function plainPage(p: { css: string; site: string | null; path: string; title: s
     <link rel="stylesheet" href="${esc(p.css)}" />
     ${metaTags({ site: p.site, path: p.path, title: p.title, description: p.description, type: 'website' })}
     ${p.site && p.data ? jsonLd(p.data) : ''}
+    ${ANALYTICS_SCRIPT}
   </head>
   <body>
     <header class="top">

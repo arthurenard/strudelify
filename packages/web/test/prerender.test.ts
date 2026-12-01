@@ -4,7 +4,7 @@ import type { IndexEntry } from '@strudelify/core';
 import { bakeLanding, exampleIds, pickLandingExamples } from '../src/landing.js';
 import { songPath, songIdFromPath, artistSlug, artistPath, setArtistAliases, canonicalArtists, setBase, sitePath, isHomePath } from '../src/ui.js';
 import { readCovers, coverLine, COVERS_HEADER } from '../src/covers.js';
-import { STATIC_CODE_LINES, songPage, movedPage, homePage, notFoundPage, artists, artistPage, artistsPage, letterOf, sitemap, robots, songTitle, songDescription, compact, LANDING_POOL_SCRIPT } from '../src/prerender.js';
+import { STATIC_CODE_LINES, songPage, movedPage, homePage, notFoundPage, artists, artistPage, artistsPage, letterOf, sitemap, robots, songTitle, songDescription, compact, LANDING_POOL_SCRIPT, ANALYTICS_SCRIPT } from '../src/prerender.js';
 
 const entry = (id: string, title: string, artist: string, extra: Partial<IndexEntry> = {}): IndexEntry => ({ id, title, artist, sources: ['midi'], files: { midi: `songs/${id}.mid` }, ...extra });
 const entries: IndexEntry[] = [
@@ -104,14 +104,17 @@ describe('home, 404 and artist pages', () => {
     expect(all[0].entries.map((e) => e.id)).toEqual(['dire-straits--sultans-of-swing', 'dire-straits--money-for-nothing', 'dire-straits--money-for-nothing-2']);
     expect([letterOf('The Beatles'), letterOf('10cc'), letterOf('Émilie Simon'), letterOf('久石譲'), letterOf('A-ha')]).toEqual(['b', '0-9', 'e', 'other', 'a']);
   });
-  it('writes plain artist pages that link every song and run no script', () => {
+  it('writes plain artist pages that link every song and allow only cookieless analytics', () => {
     const [straits] = artists(entries);
     const page = artistPage(straits, '/assets/index.css', site);
     expect(page).toContain('<title>Dire Straits: 3 songs as Strudel code · Strudelify</title>');
     for (const e of straits.entries) expect(page).toContain(`href="${songPath(e.id)}"`);
-    expect(page).toContain("script-src 'none'");
-    expect(page).not.toMatch(/<script(?! type="application\/ld\+json")/);
+    expect(page).toContain('script-src https://static.cloudflareinsights.com;');
+    expect(page).toContain('connect-src https://cloudflareinsights.com;');
+    expect(page.split(ANALYTICS_SCRIPT)).toHaveLength(2);
+    expect(page.replace(ANALYTICS_SCRIPT, '')).not.toMatch(/<script(?! type="application\/ld\+json")/);
     const index = artistsPage(artists(entries), '/assets/index.css', site, 'd');
+    expect(index.split(ANALYTICS_SCRIPT)).toHaveLength(2);
     expect(index).toContain('<a href="/artist/dire-straits/">Dire Straits</a> <span class="n">3</span>');
     expect(index).not.toContain('The Beatles');
     expect(artistsPage(artists(entries), '/assets/index.css', site)).toContain('<a href="/artists/b/">B</a>');

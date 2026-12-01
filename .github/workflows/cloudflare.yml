@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 60
     env:
       STRUDELIFY_BASE: /
-      SITE_URL: https://strudelify.pages.dev
+      SITE_URL: https://strudelify.arthurenard.me
       CLOUDFLARE_ACCOUNT_ID: 3895c336f41117ff296c37229e73cbf2
     steps:
       - uses: actions/checkout@v4

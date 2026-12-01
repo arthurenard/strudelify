@@ -6,7 +6,7 @@ import { Worker } from 'node:worker_threads';
 import type { IndexEntry } from '@strudelify/core';
 import { bakeLanding } from './src/landing.js';
 import { songPath, sitePath, setBase, setArtistAliases, canonicalArtists } from './src/ui.js';
-import { homePage, songPage, movedPage, notFoundPage, artists, artistPage, artistsPage, sitemap, robots, compact, LETTERS } from './src/prerender.js';
+import { homePage, songPage, movedPage, notFoundPage, artists, artistPage, artistsPage, sitemap, robots, compact, LETTERS, ANALYTICS_SCRIPT } from './src/prerender.js';
 import { readCovers, coverShards, COVER_SHARDS, type Cover } from './src/covers.js';
 
 const DB = path.resolve(import.meta.dirname, '..', 'data', 'public', 'db');
@@ -66,9 +66,9 @@ function landingPlugin(): Plugin {
  */
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-eval' https://api.deezer.com",
+  "script-src 'self' 'unsafe-eval' https://api.deezer.com https://static.cloudflareinsights.com",
   // Strudel's audio engine (superdough) loads its AudioWorklet processors from data: URLs, which script-src-elem governs.
-  "script-src-elem 'self' data: https://api.deezer.com",
+  "script-src-elem 'self' data: https://api.deezer.com https://static.cloudflareinsights.com",
   "worker-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
@@ -112,7 +112,7 @@ function securityPlugin(): Plugin {
   return {
     name: 'strudelify-csp',
     apply: 'build',
-    transformIndexHtml: (html) => html.replace('<meta charset="utf-8" />', `<meta charset="utf-8" />\n    <meta http-equiv="Content-Security-Policy" content="${CONTENT_SECURITY_POLICY}" />`),
+    transformIndexHtml: (html) => html.replace('<meta charset="utf-8" />', `<meta charset="utf-8" />\n    <meta http-equiv="Content-Security-Policy" content="${CONTENT_SECURITY_POLICY}" />`).replace('</head>', `    ${ANALYTICS_SCRIPT}\n  </head>`),
   };
 }
 
