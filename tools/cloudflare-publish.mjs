@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const TOP = ['index.html', '404.html', 'sitemap.xml', 'robots.txt', 'og.png', 'apple-touch-icon.png', 'favicon-96.png', 'favicon.svg'];
+const TOP = ['index.html', '404.html', 'privacy.html', 'sitemap.xml', 'robots.txt', 'og.png', 'apple-touch-icon.png', 'favicon-96.png', 'favicon.svg'];
 const safe = (file) => !path.isAbsolute(file) && !file.split('/').some((s) => !s || s.startsWith('.') || s === 'node_modules');
 
 export function prepare({ source = path.join(ROOT, 'packages/web/dist'), out = path.join(ROOT, 'dist/cloudflare'), dataOrigin = 'https://strudelify-catalogue.arthurenard.workers.dev' } = {}) {
@@ -54,7 +54,7 @@ export function prepare({ source = path.join(ROOT, 'packages/web/dist'), out = p
   const html = fs.readFileSync(path.join(source, 'index.html'), 'utf8');
   const csp = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)?.[1];
   if (!csp) throw new Error('Missing CSP in generated app');
-  fs.writeFileSync(path.join(app, '_headers'), `/*\n  Content-Security-Policy: ${csp}; frame-ancestors 'none'\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cache-Control: public, max-age=0, must-revalidate\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n`);
+  fs.writeFileSync(path.join(app, '_headers'), `/*\n  Content-Security-Policy: ${csp}; frame-ancestors 'none'\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  Cache-Control: public, max-age=0, must-revalidate\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n`);
   fs.writeFileSync(path.join(app, '_redirects'), `/db/* ${origin.origin}/db/:splat 302\n`);
   fs.writeFileSync(path.join(data, '_headers'), '/*\n  Access-Control-Allow-Origin: *\n  X-Content-Type-Options: nosniff\n  Cache-Control: public, max-age=0, must-revalidate\n  X-Robots-Tag: noindex\n');
   // No Worker code executes: asset requests and redirects are served by the static-assets layer.

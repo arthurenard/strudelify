@@ -10,7 +10,7 @@ function fixture() {
   const dir = fs.mkdtempSync(path.join(root, 'cf-test-'));
   const source = path.join(dir, 'source'), out = path.join(dir, 'publish');
   const write = (file, data = 'fixture') => { fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true }); fs.writeFileSync(path.join(source, file), data); };
-  for (const file of ['404.html','sitemap.xml','robots.txt','og.png','apple-touch-icon.png','favicon-96.png','favicon.svg','assets/app-abc.js','audio/acoustic/sample.flac','song/example/index.html','artist/example/index.html','artists/index.html']) write(file);
+  for (const file of ['404.html','privacy.html','sitemap.xml','robots.txt','og.png','apple-touch-icon.png','favicon-96.png','favicon.svg','assets/app-abc.js','audio/acoustic/sample.flac','song/example/index.html','artist/example/index.html','artists/index.html']) write(file);
   write('index.html', '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">');
   write('db/index.json', JSON.stringify([{ id: 'example', files: { midi: 'songs/example.mid' } }]));
   write('db/songs/example.mid'); write('db/build.json', '{}'); write('db/moved.json', '{}'); write('db/covers/0.json','{}');
@@ -31,6 +31,8 @@ test('publishes allowlisted pages and referenced catalogue only, with CORS and s
     assert.match(fs.readFileSync(path.join(f.out, 'app/_redirects'),'utf8'), /^\/db\/\* https:\/\/strudelify-catalogue\.arthurenard\.workers\.dev\/db\/:splat 302\n$/);
     assert.match(fs.readFileSync(path.join(f.out, 'catalogue/_headers'),'utf8'), /Access-Control-Allow-Origin: \*/);
     assert.match(fs.readFileSync(path.join(f.out, 'app/_headers'),'utf8'), /frame-ancestors 'none'/);
+    assert.match(fs.readFileSync(path.join(f.out, 'app/_headers'),'utf8'), /Referrer-Policy: no-referrer/);
+    assert.ok(fs.existsSync(path.join(f.out, 'app/privacy.html')));
   } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
 });
 

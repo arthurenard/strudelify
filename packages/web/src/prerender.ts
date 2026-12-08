@@ -205,8 +205,23 @@ export function letterOf(name: string): string {
 export const LETTERS = [...'abcdefghijklmnopqrstuvwxyz', '0-9', 'other'];
 const letterLabel = (l: string) => (l === 'other' ? 'Other' : l.toUpperCase());
 
-/** Public Cloudflare beacon token, not an account credential. Tracks pageviews, not playback or searches. */
-export const ANALYTICS_SCRIPT = `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"cdf6ef2808de41bbab80357ad14a4b69"}'></script>`;
+/** Native Umami loader and beforeSend configuration. No visitor identity or actual page URL is transmitted. */
+export const PRIVATE_AUDIENCE_BOOTSTRAP = "(function(){   var hosts=['strudelify.arthurenard.me','strudelify.pages.dev'];   var optedOut=function(){return navigator.globalPrivacyControl===true||navigator.doNotTrack==='1'||navigator.doNotTrack==='yes'||window.doNotTrack==='1';};   if(hosts.indexOf(location.hostname)<0||optedOut()||document.getElementById('private-audience'))return;   window.privateAudienceBeforeSend=function(type,payload){     if(optedOut()||type!=='event'||!payload||payload.name||payload.id)return false;     return {website:payload.website,hostname:location.hostname,url:'/',referrer:''};   };   var s=document.createElement('script');   s.id='private-audience';s.defer=true;s.src='https://metrics.arthurenard.me/script.js';   s.crossOrigin='anonymous';s.referrerPolicy='no-referrer';   var attrs={'data-website-id':'aaf010d4-f2b0-4554-83b2-942e0f12db5d','data-domains':hosts.join(','),'data-before-send':'privateAudienceBeforeSend','data-exclude-search':'true','data-exclude-hash':'true','data-do-not-track':'true','data-performance':'false','data-errors':'false','data-fetch-credentials':'omit'};   Object.keys(attrs).forEach(function(k){s.setAttribute(k,attrs[k]);});   document.head.appendChild(s); })();";
+export const ANALYTICS_CSP_HASH = "'sha256-Lc+LrUUGuvqbfD6q3eEF8Emje5sCgqbKpaDJLUDHtrU='";
+export const ANALYTICS_SCRIPT = `<script>${PRIVATE_AUDIENCE_BOOTSTRAP}</script>`;
+
+/** The analytics notice is a regular generated page, not a new UI or consent wall. */
+export function privacyPage(css: string, site: string | null): string {
+  return plainPage({ css, site, path: sitePath('privacy.html'), title: `Privacy · ${SITE_NAME}`,
+    description: 'How Strudelify counts its audience without cookies or personal profiles.',
+    body: `<h1>Privacy</h1>
+      <p>We use self-hosted Umami to estimate daily visitors and count page views. The analytics do not use cookies, browser storage, advertising IDs, names, email addresses, cross-site tracking or session recordings.</p>
+      <p>The server briefly processes the connection's IP address and browser User-Agent to group repeat visits. Analytics records do not store either value. The resulting site-specific pseudonymous ID changes at midnight UTC. It is an estimate: shared networks can merge visitors, while changing networks or browsers can count someone again.</p>
+      <p>The analytics store only site-level counts and short-lived pseudonymous event records. They do not store actual page URLs, search terms, titles, referrers, screen sizes, device profiles or geographic locations. Individual event records are eligible for deletion after seven days and are removed in daily cleanup, normally within eight days. Service outages can delay cleanup. Daily aggregate reports can be retained longer.</p>
+      <p>If your browser sends Do Not Track or Global Privacy Control, the analytics do not load. The collector uses our Cloudflare connection; ordinary network delivery and security processing still apply.</p>
+      <p>Before this change, Cloudflare Web Analytics supplied page-view and visit totals. Earlier aggregate reports remain historical data; they are not newly measured unique visitors.</p>
+      <p>Artwork and playback providers are separate from audience measurement and are listed in the footer. Contact the site owner through <a href="https://arthurenard.me/">arthurenard.me</a> for privacy questions.</p>` });
+}
 
 /** The frame of a plain page: only the cookieless analytics script is allowed to execute. */
 function plainPage(p: { css: string; site: string | null; path: string; title: string; description: string; data?: unknown; body: string }): string {
@@ -214,7 +229,7 @@ function plainPage(p: { css: string; site: string | null; path: string; title: s
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src https://static.cloudflareinsights.com; connect-src https://cloudflareinsights.com; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src https://metrics.arthurenard.me ${ANALYTICS_CSP_HASH}; connect-src https://metrics.arthurenard.me; object-src 'none'; base-uri 'self'; form-action 'self'" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>${esc(p.title)}</title>
     <meta name="color-scheme" content="dark" />
@@ -236,7 +251,7 @@ function plainPage(p: { css: string; site: string | null; path: string; title: s
     <main id="main" class="main plain">
 ${p.body}
     </main>
-    <footer class="foot"><div class="foot-inner"><span class="foot-brand">${SITE_NAME}</span><span class="foot-links"><a href="${sitePath()}">Home</a> · <a href="${sitePath('artists/')}">All artists</a> · Player: <a href="https://strudel.cc" rel="noopener">Strudel</a> (AGPL-3.0)</span></div></footer>
+    <footer class="foot"><div class="foot-inner"><span class="foot-brand">${SITE_NAME}</span><span class="foot-links"><a href="${sitePath()}">Home</a> · <a href="${sitePath('artists/')}">All artists</a> · <a href="${sitePath('privacy.html')}">Privacy</a> · Player: <a href="https://strudel.cc" rel="noopener">Strudel</a> (AGPL-3.0)</span></div></footer>
   </body>
 </html>
 `;

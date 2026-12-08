@@ -6,7 +6,7 @@ import { Worker } from 'node:worker_threads';
 import type { IndexEntry } from '@strudelify/core';
 import { bakeLanding } from './src/landing.js';
 import { songPath, sitePath, setBase, setArtistAliases, canonicalArtists } from './src/ui.js';
-import { homePage, songPage, movedPage, notFoundPage, artists, artistPage, artistsPage, sitemap, robots, compact, LETTERS, ANALYTICS_SCRIPT } from './src/prerender.js';
+import { homePage, songPage, movedPage, notFoundPage, artists, artistPage, artistsPage, privacyPage, sitemap, robots, compact, LETTERS, ANALYTICS_SCRIPT, ANALYTICS_CSP_HASH } from './src/prerender.js';
 import { readCovers, coverShards, COVER_SHARDS, type Cover } from './src/covers.js';
 
 const DB = path.resolve(import.meta.dirname, '..', 'data', 'public', 'db');
@@ -66,9 +66,9 @@ function landingPlugin(): Plugin {
  */
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-eval' https://api.deezer.com https://static.cloudflareinsights.com",
+  `script-src 'self' 'unsafe-eval' https://api.deezer.com https://metrics.arthurenard.me ${ANALYTICS_CSP_HASH}`,
   // Strudel's audio engine (superdough) loads its AudioWorklet processors from data: URLs, which script-src-elem governs.
-  "script-src-elem 'self' data: https://api.deezer.com https://static.cloudflareinsights.com",
+  `script-src-elem 'self' data: https://api.deezer.com https://metrics.arthurenard.me ${ANALYTICS_CSP_HASH}`,
   "worker-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
@@ -170,6 +170,7 @@ function prerenderPlugin(): Plugin {
       if (!css) this.error('The built index.html links no stylesheet.');
       write('index.html', homePage(shell, site));
       write('404.html', notFoundPage(shell));
+      write('privacy.html', privacyPage(css, site));
       const codes = await compileCodes(entries);
       const groups = artists(entries);
       const songsOf = new Map(groups.flatMap((g) => g.entries.map((e) => [e.id, g.entries] as const)));
