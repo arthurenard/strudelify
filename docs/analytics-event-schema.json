@@ -1,0 +1,118 @@
+{
+  "version": 2,
+  "status": "prepare-only; rich=false hardcoded in delivered bootstrap; attribution removed/deferred; backend/privacy gates required",
+  "website": "aaf010d4-f2b0-4554-83b2-942e0f12db5d",
+  "hosts": [
+    "strudelify.arthurenard.me",
+    "strudelify.pages.dev"
+  ],
+  "transport": "unchanged native Umami 3.5.1 track; event only; identify rejected; id undefined allowed and stripped",
+  "envelope": {
+    "required": [
+      "website",
+      "hostname",
+      "url",
+      "referrer"
+    ],
+    "optional": [
+      "name",
+      "data"
+    ],
+    "url": [
+      "/",
+      "/song/",
+      "/artist/",
+      "/artists/",
+      "/privacy.html",
+      "/404.html"
+    ],
+    "referrer": "constant empty string; referral/acquisition/UTM deferred"
+  },
+  "events": {
+    "search_used": {
+      "results": [
+        "0",
+        "1-5",
+        "6-12",
+        "13+"
+      ]
+    },
+    "browse_used": {
+      "surface": [
+        "palette",
+        "artists"
+      ]
+    },
+    "song_opened": {
+      "song_id": "catalogue_id"
+    },
+    "track_change": {
+      "song_id": "catalogue_id"
+    },
+    "play": {
+      "song_id": "catalogue_id"
+    },
+    "pause": {
+      "song_id": "catalogue_id"
+    },
+    "stop": {
+      "song_id": "catalogue_id"
+    },
+    "playback_time": {
+      "song_id": "catalogue_id",
+      "seconds": "integer 1..60"
+    },
+    "engaged_time": {
+      "seconds": "integer 5..60, multiple of 5"
+    },
+    "copy_code": {
+      "song_id": "catalogue_id"
+    },
+    "export_code": {
+      "song_id": "catalogue_id"
+    },
+    "share_code": {
+      "song_id": "catalogue_id"
+    },
+    "load_ready": {
+      "stage": [
+        "catalogue",
+        "song"
+      ],
+      "duration": [
+        "lt1s",
+        "1-3s",
+        "3-10s",
+        "10s+"
+      ]
+    },
+    "load_error": {
+      "stage": [
+        "catalogue",
+        "song"
+      ]
+    },
+    "player_error": {
+      "stage": [
+        "play",
+        "refresh"
+      ]
+    }
+  },
+  "catalogue_id": {
+    "pattern": "^[a-z0-9][a-z0-9-]{0,159}$",
+    "maxLength": 160,
+    "client_membership": "only IDs from the loaded public catalogue; no URL-derived arbitrary IDs"
+  },
+  "notes": [
+    "All per-event fields above are required, no additional data fields accepted. Unknown envelope fields stripped, identifier values rejected.",
+    "Playback seconds are advancing WebAudio transport clock while scheduler is running, not wall time, not proof of listening. Seek/recompile rebases clock. Background counts only if audio clock advances.",
+    "30-second bounded native-call queue (maximum 24 queued events), lifecycle flush; no per-second network. Playback chunks at most 60 seconds; foreground recent-interaction time in five-second units.",
+    "Referrer-only hostname may still be identifying: do not claim anonymity. No raw query/code/keystrokes/errors/URLs/screens or precise geography.",
+    "Default source emits only existing daily root pageviews; all richer events below are staged off.",
+    "Monthly recognition separately gated and not linked to feature history. No month-long raw feature history.",
+    "Short raw retention and anonymous daily rollups target <=2 days; parent must align actual cleanup policy and privacy notice before activation.",
+    "Only persistent value newly written is user-chosen native umami.disabled=1 opt-out preference; no opt-out event. Origin-specific preference, GPC/DNT always win. Blocked storage fails closed for this page; cross-tab persistence cannot be promised if storage unavailable.",
+    "Server MUST validate song_id against the real canonical public catalogue allowlist, not regex alone."
+  ]
+}

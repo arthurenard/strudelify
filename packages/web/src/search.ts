@@ -5,6 +5,7 @@
 import { createIndex, type IndexEntry, type SongIndex } from '@strudelify/core';
 import { el, setStatus, showBanner } from './dom.js';
 import { state } from './state.js';
+import { audience, durationBucket, resultBucket } from './audience.js';
 import { lookupThumbnail, peekArt, thumbnailUrl, type ArtInfo } from './art.js';
 import {
   esc, songTint, initial, highlightTokens, highlight, buildArtistIndex, artistMatch, queryLooksLikeTitle, byPopularity,
@@ -25,12 +26,15 @@ export function getIndex({ quiet = false } = {}): Promise<SongIndex> {
   if (state.index) return Promise.resolve(state.index);
   if (indexPromise) return indexPromise;
   if (!quiet) setStatus('Loading…');
+  const analyticsStarted = performance.now();
   indexPromise = (async () => {
     const res = await fetch(`${import.meta.env.BASE_URL}db/index.json`);
     if (!res.ok) throw new Error(`index.json: HTTP ${res.status}`);
     const entries: IndexEntry[] = await res.json();
     const idx = createIndex(entries);
     byId = new Map(entries.map((e) => [e.id, e]));
+    audience.catalogue(entries.map(e => e.id));
+    audience.event('load_ready', { stage: 'catalogue', duration: durationBucket(performance.now() - analyticsStarted) });
     state.index = idx;
     setArtistAliases(canonicalArtists(entries)); // one spelling per artist before anything groups or displays them
     state.artistIndex = buildArtistIndex(entries);
@@ -39,6 +43,7 @@ export function getIndex({ quiet = false } = {}): Promise<SongIndex> {
     for (const fn of indexListeners.splice(0)) fn(idx);
     return idx;
   })().catch((e: Error) => {
+    audience.event('load_error', { stage: 'catalogue' });
     state.indexError = e.message;
     indexPromise = null;
     setStatus('');
@@ -197,6 +202,7 @@ const KEYS_HINT = `<span class="keys"><span><kbd>↑</kbd><kbd>↓</kbd> navigat
  * the most popular ones in the database, so there is always something to pick from.
  */
 function renderDefault() {
+  audience.event('browse_used', { surface: 'palette' });
   const idx = state.index;
   if (!idx) return;
   resetRows();
@@ -273,6 +279,7 @@ async function runSearch() {
     const idx = await getIndex();
     if (seq !== searchSeq || el.q.value.trim() !== text) return;
     renderResults(text, tidyHits(idx.search(text, 14), text).slice(0, 12));
+    audience.event('search_used', { results: resultBucket(rows.length) });
     shownQuery = text;
   } catch {
     el.results.innerHTML = `<li class="msg error" role="presentation">Could not load the song database<small>${esc(state.indexError ?? '')}</small></li>`;

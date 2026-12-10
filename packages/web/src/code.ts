@@ -5,6 +5,7 @@
 import { shareUrl, MAX_SHARE_URL } from '@strudelify/core';
 import { el, toast, isMobile } from './dom.js';
 import { state } from './state.js';
+import { audience } from './audience.js';
 import { ed } from './repl.js';
 
 let shownId = '';
@@ -88,6 +89,7 @@ el.open.addEventListener('click', (e) => {
   if (!state.current) { e.preventDefault(); return; }
   syncActions();
   if (el.open.getAttribute('aria-disabled') === 'true') { e.preventDefault(); toast('Too long to open by link: download the code and paste it into strudel.cc', 'error'); }
+  else audience.event('share_code', { song_id: state.current.entry.id });
 });
 
 // ---------- height cap ----------
@@ -125,8 +127,10 @@ window.addEventListener('resize', () => requestAnimationFrame(syncCap), { passiv
 
 el.copy.addEventListener('click', async () => {
   if (!state.current) return;
+  const songId = state.current.entry.id;
   try {
     await navigator.clipboard.writeText(editorCode());
+    audience.event('copy_code', { song_id: songId });
     toast('Copied to clipboard');
     el.copy.classList.add('done');
     setTimeout(() => el.copy.classList.remove('done'), 1500);
@@ -135,6 +139,7 @@ el.copy.addEventListener('click', async () => {
 el.download.addEventListener('click', (e) => {
   if (!state.current) { e.preventDefault(); return; }
   syncActions();
+  audience.event('export_code', { song_id: state.current.entry.id });
   toast(`Saved ${state.current.entry.id}.strudel.js`, 'info');
 });
 

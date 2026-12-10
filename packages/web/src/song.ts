@@ -1,6 +1,7 @@
 /**
  * Opening a song: skeleton, fetch + parse, compile, hero (art, tint, chips), options, recompile on change.
  */
+import { audience, durationBucket } from './audience.js';
 import { loadSong, render, barRange, gmLabel, chordSummary, normaliseText, hasBacking, type IndexEntry, type Song, type CompileOptions, type Timeline } from '@strudelify/core';
 import { lookupArt } from './art.js';
 import { el, setStatus, showBanner, hideBanner, toast, prefersReducedMotion } from './dom.js';
@@ -267,6 +268,7 @@ function renderMore(entry: IndexEntry, artist: string) {
  */
 export async function choose(entry: IndexEntry) {
   if (state.loadingId === entry.id) return;
+  const analyticsStarted = performance.now();
   state.loadingId = entry.id;
   // The previous song is gone from the state before anything is repainted: every renderer (timeline, readout,
   // resize observer, animation tick) reads `state.current`, so nothing can draw the old lanes under the new title.
@@ -293,6 +295,8 @@ export async function choose(entry: IndexEntry) {
     el.optsSkel.hidden = true;
     applyOptionVisibility(song);
     recompile();
+    audience.song(entry.id);
+    audience.event('load_ready', { stage: 'song', duration: durationBucket(performance.now() - analyticsStarted) });
     setStatus('');
     // Chosen from the search box or a card (which the song page replaced): focus moves on to Play, so Space
     // then plays, instead of being dropped on <body>.
@@ -300,6 +304,7 @@ export async function choose(entry: IndexEntry) {
     if (!focused || focused === document.body || focused === el.q || !(focused as HTMLElement).offsetParent) el.play.focus({ preventScroll: true });
   } catch (e) {
     if (state.loadingId !== entry.id) return;
+    audience.event('load_error', { stage: 'song' });
     // Nothing is loading any more: picking the song again (a result, a card, Back) tries again.
     state.loadingId = null;
     el.song.classList.remove('loading');

@@ -2,79 +2,141 @@ import { describe, expect, it } from 'vitest';
 import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
 import { PRIVATE_AUDIENCE_BOOTSTRAP, ANALYTICS_CSP_HASH, ANALYTICS_SCRIPT, compact, privacyPage } from '../src/prerender.js';
+import { durationBucket, resultBucket } from '../src/audience.js';
 
-function run(host = 'strudelify.arthurenard.me', navigator: Record<string, unknown> = {}, window: Record<string, any> = {}) {
-  const scripts: Record<string, any>[] = [];
+const website = 'aaf010d4-f2b0-4554-83b2-942e0f12db5d';
+const id = 'the-beatles--hey-jude';
+function run(host = 'strudelify.arthurenard.me', navigator: Record<string, any> = {}, window: Record<string, any> = {}, path = '/', referrer = '', rich = true) {
+  const scripts: Record<string, any>[] = [], sends: any[] = [], listeners: Record<string, Function[]> = {}, timers = new Map<number, Function>();
+  let now = 0;
   const document = {
+    referrer, visibilityState: 'visible',
     getElementById: (id: string) => scripts.find(s => s.id === id),
     createElement: () => ({ attrs: {} as Record<string, string>, setAttribute(k: string, v: string) { this.attrs[k] = v; } }),
     head: { appendChild: (script: Record<string, any>) => scripts.push(script) },
+    addEventListener: (name: string, fn: Function) => (listeners[name] ??= []).push(fn),
   };
-  const ctx = { location: { hostname: host }, navigator, window, document };
-  runInNewContext(PRIVATE_AUDIENCE_BOOTSTRAP, ctx);
-  return { ctx, scripts, navigator, window };
+  window.addEventListener = document.addEventListener;
+  window.localStorage ??= { getItem: () => null };
+  const ctx = { location: { hostname: host, pathname: path, search: '?utm_campaign=github&email=PRIVATE' }, navigator, window, document, URL, URLSearchParams,
+    performance: { now: () => now }, setInterval: (fn: Function, ms: number) => timers.set(ms, fn) };
+  runInNewContext(rich ? PRIVATE_AUDIENCE_BOOTSTRAP.replace('var rich=false;', 'var rich=true;') : PRIVATE_AUDIENCE_BOOTSTRAP, ctx);
+  const beforeSend = window.privateAudienceBeforeSend;
+  window.umami = { track: (name: string, data: any) => { const out = beforeSend('event', { website, name, data }); if (out) sends.push(JSON.parse(JSON.stringify(out))); } };
+  const metrics = window.strudelifyMetrics;
+  if (metrics) { metrics.catalogue([id, 'queen--bohemian-rhapsody']); metrics.flush(); sends.length = 0; }
+  return { ctx, scripts, navigator, window, document, sends, metrics, beforeSend,
+    advance(ms: number) { now += ms; }, sample() { timers.get(5000)?.(); },
+    fire(name: string, event: any = { isTrusted: true }) { for (const fn of listeners[name] ?? []) fn(event); } };
 }
 
-describe('private native audience configuration', () => {
-  it('loads exactly one native script, with no credentials and only the public website ID', () => {
-    const result = run();
-    expect(result.scripts).toHaveLength(1);
-    const script = result.scripts[0];
-    expect(script.src).toBe('https://metrics.arthurenard.me/script.js');
-    expect(script.crossOrigin).toBe('anonymous');
-    expect(script.referrerPolicy).toBe('no-referrer');
-    expect(script.attrs).toMatchObject({ 'data-fetch-credentials': 'omit', 'data-performance': 'false', 'data-errors': 'false', 'data-before-send': 'privateAudienceBeforeSend' });
-    runInNewContext(PRIVATE_AUDIENCE_BOOTSTRAP, result.ctx);
-    expect(result.scripts).toHaveLength(1);
+describe('bounded native audience configuration', () => {
+  it('ships root-only daily mode with all richer events and runtime staged off', () => {
+    const r = run(undefined, {}, {}, '/song/private-slug/', '', false);
+    expect(r.metrics).toBeUndefined();
+    expect(r.beforeSend('event', { website, id: undefined }).url).toBe('/');
+    expect(r.beforeSend('event', { website, name: 'play', data: { song_id: id } })).toBe(false);
   });
-  it('does not make any analytics request on local, preview or unlisted hosts', () => {
+  it('honors native preference before loading and fails closed if preference storage is blocked', () => {
+    expect(run(undefined, {}, { localStorage: { getItem: () => '1' } }).scripts).toHaveLength(0);
+    expect(run(undefined, {}, { localStorage: { getItem: () => { throw new Error('blocked'); } } }).scripts).toHaveLength(0);
+  });
+  it('loads one native script with omitted credentials, referrer and disabled optional collectors', () => {
+    const r = run();
+    expect(r.scripts).toHaveLength(1);
+    expect(r.scripts[0]).toMatchObject({ src: 'https://metrics.arthurenard.me/script.js', crossOrigin: 'anonymous', referrerPolicy: 'no-referrer' });
+    expect(r.scripts[0].attrs).toMatchObject({ 'data-fetch-credentials': 'omit', 'data-performance': 'false', 'data-errors': 'false', 'data-before-send': 'privateAudienceBeforeSend' });
+    runInNewContext(PRIVATE_AUDIENCE_BOOTSTRAP, r.ctx);
+    expect(r.scripts).toHaveLength(1);
+  });
+  it('makes zero analytics requests on local/preview/unlisted hosts and under initial DNT/GPC', () => {
     for (const host of ['localhost', '127.0.0.1', '[::1]', 'branch.strudelify.pages.dev', 'evil.invalid', 'strudelify.arthurenard.me.evil.invalid']) {
-      const result = run(host);
-      expect(result.scripts).toHaveLength(0);
-      expect(result.window.privateAudienceBeforeSend).toBeUndefined();
+      expect(run(host).scripts).toHaveLength(0);
     }
     expect(run('strudelify.pages.dev').scripts).toHaveLength(1);
+    for (const nav of [{ globalPrivacyControl: true }, { doNotTrack: '1' }, { doNotTrack: 'yes' }]) expect(run(undefined, nav).scripts).toHaveLength(0);
+    expect(run(undefined, {}, { doNotTrack: 'yes' }).scripts).toHaveLength(0);
   });
-  it('does not load analytics for GPC or Do Not Track', () => {
-    for (const navigator of [{ globalPrivacyControl: true }, { doNotTrack: '1' }, { doNotTrack: 'yes' }]) {
-      expect(run(undefined, navigator).scripts).toHaveLength(0);
+  it('accepts native id:undefined pageviews, fixes website/host, strips all other fields and limits paths', () => {
+    const r = run(undefined, {}, {}, '/song/arbitrary-private-slug/', 'https://news.example.org/private?email=PRIVATE#secret');
+    expect(JSON.parse(JSON.stringify(r.beforeSend('event', { website, id: undefined, url: '/private?token=PRIVATE', title: 'PRIVATE', screen: '123x456', language: 'xx', data: { email: 'PRIVATE' }, timestamp: 1 })))).toEqual({ website, hostname: 'strudelify.arthurenard.me', url: '/song/', referrer: '' });
+    expect(r.beforeSend('event', { website: 'other' })).toBe(false);
+    for (const id of ['person', '', null, 123]) expect(r.beforeSend('event', { website, id })).toBe(false);
+    for (const type of ['identify', 'error', 'performance', 'record']) expect(r.beforeSend(type, { website })).toBe(false);
+  });
+  it('only accepts event-specific exact fields, public catalogue membership, enums and bounded numeric units', () => {
+    const r = run();
+    for (const [name, data] of [ ['arbitrary', {}], ['play', { song_id: 'private-user-id' }], ['play', { song_id: id, email: 'PRIVATE' }], ['load_error', { stage: 'stacktrace' }], ['playback_time', { song_id: id, seconds: 61 }], ['playback_time', { song_id: id, seconds: 1.5 }], ['engaged_time', { seconds: 6 }], ['entry', { page_kind: 'home', campaign: 'arbitrary-string' }] ]) {
+      expect(r.beforeSend('event', { website, name, data })).toBe(false);
     }
-    expect(run(undefined, {}, { doNotTrack: '1' }).scripts).toHaveLength(0);
+    expect(r.beforeSend('event', { website, name: 'play', data: { song_id: id } }).data).toEqual({ song_id: id });
+    expect(r.beforeSend('event', { website, name: '__proto__', data: {} })).toBe(false);
   });
-  it('only transmits website ID, hostname and a constant root URL', () => {
-    const result = run();
-    const output = result.window.privateAudienceBeforeSend('event', {
-      website: 'fixture-public-id', url: '/private/email@example.invalid?token=private#secret', title: 'private-title',
-      referrer: 'https://private.invalid/account?email=person@example.invalid', screen: '123x456',
-      language: 'xx', data: { email: 'person@example.invalid' }, ip: '192.0.2.4', timestamp: 1,
-    });
-    expect(JSON.parse(JSON.stringify(output))).toEqual({ website: 'fixture-public-id', hostname: 'strudelify.arthurenard.me', url: '/', referrer: '' });
+  it('uses clock advancement, not wall time, seek position or foreground state; pause is not counted', () => {
+    const r = run(); let audio = 0, running = true;
+    r.metrics.song(id); r.metrics.clock(() => running ? audio : null);
+    r.advance(5000); audio = 5; r.sample();
+    r.advance(20000); r.sample(); // frozen audio clock contributes zero
+    r.metrics.checkpoint(); // seeking changes playhead only, never audio time
+    r.document.visibilityState = 'hidden'; r.fire('visibilitychange');
+    r.advance(5000); audio = 10; r.sample(); // background clock advances
+    r.metrics.checkpoint(); running = false; r.metrics.rebase();
+    r.advance(20000); audio = 30; r.sample(); r.metrics.flush();
+    const seconds = r.sends.filter(s => s.name === 'playback_time').reduce((sum, s) => sum + s.data.seconds, 0);
+    expect(seconds).toBe(10);
+    r.metrics.flush();
+    expect(r.sends.filter(s => s.name === 'playback_time').reduce((sum, s) => sum + s.data.seconds, 0)).toBe(10);
   });
-  it('blocks identification, custom events, recording, errors and performance', () => {
-    const fn = run().window.privateAudienceBeforeSend;
-    for (const type of ['identify', 'error', 'performance', 'record']) expect(fn(type, {})).toBe(false);
-    expect(fn('event', { id: 'private-person', website: 'fixture' })).toBe(false);
-    expect(fn('event', { name: 'custom-event', website: 'fixture' })).toBe(false);
-    expect(fn('event', null)).toBe(false);
+  it('rebases on refreshed transport, excludes evaluation time, preserves repeated actions and old-song duration', () => {
+    const r = run(); let audio = 0, playing = true;
+    r.metrics.song(id); r.metrics.clock(() => playing ? audio : null);
+    audio = 3; r.metrics.checkpoint(); playing = false; r.metrics.rebase();
+    audio = 20; r.sample(); playing = true; r.metrics.rebase();
+    audio = 22; r.metrics.checkpoint();
+    for (const name of ['play', 'pause', 'play', 'stop']) r.metrics.transport(name);
+    r.metrics.song('queen--bohemian-rhapsody'); r.metrics.flush();
+    expect(r.sends.filter(s => s.name === 'play')).toHaveLength(2);
+    expect(r.sends.find(s => s.name === 'playback_time').data).toEqual({ song_id: id, seconds: 5 });
+    expect(r.sends.find(s => s.name === 'track_change').data.song_id).toBe('queen--bohemian-rhapsody');
   });
-  it('honors opt-out changes after loading', () => {
-    const result = run();
-    result.navigator.globalPrivacyControl = true;
-    expect(result.window.privateAudienceBeforeSend('event', { website: 'fixture' })).toBe(false);
+  it('counts engaged time only when visible and recently interacted, rounded down to five-second units', () => {
+    const r = run(); r.advance(10000); r.sample(); r.metrics.flush();
+    expect(r.sends).toHaveLength(0);
+    r.fire('pointerdown'); r.advance(12000); r.sample(); r.metrics.flush();
+    r.document.visibilityState = 'hidden'; r.fire('visibilitychange'); r.advance(60000); r.sample();
+    r.document.visibilityState = 'visible'; r.fire('visibilitychange'); r.advance(10000); r.sample(); r.metrics.flush();
+    expect(r.sends.filter(s => s.name === 'engaged_time').map(s => s.data.seconds)).toEqual([10]);
   });
-  it('has an exact CSP hash which survives page compaction', () => {
+  it('drops queued data and stops all subsequent sends if privacy signal or host changes', () => {
+    for (const signal of ['gpc', 'dnt', 'host']) {
+      const r = run(); r.metrics.event('play', { song_id: id });
+      if (signal === 'gpc') r.navigator.globalPrivacyControl = true;
+      if (signal === 'dnt') r.navigator.doNotTrack = '1';
+      if (signal === 'host') r.ctx.location.hostname = 'preview.strudelify.pages.dev';
+      r.fire('pagehide');
+      expect(r.sends).toHaveLength(0);
+      expect(r.beforeSend('event', { website })).toBe(false);
+    }
+  });
+  it('bounds bursts to 24 native calls and does not send until cadence/lifecycle flush', () => {
+    const r = run(); for (let i = 0; i < 1000; i++) r.metrics.transport('play');
+    expect(r.sends).toHaveLength(0); // no active song; now set a validated one
+    r.metrics.song(id); for (let i = 0; i < 1000; i++) r.metrics.transport('play');
+    expect(r.sends).toHaveLength(0); r.fire('pagehide');
+    expect(r.sends).toHaveLength(24);
+  });
+  it('has exact CSP bytes after compaction and truthful bounded measurement privacy copy', () => {
     const script = compact(ANALYTICS_SCRIPT).match(/^<script>([\s\S]*)<\/script>$/)![1];
     expect(script).toBe(PRIVATE_AUDIENCE_BOOTSTRAP);
     expect(ANALYTICS_CSP_HASH).toBe(`'sha256-${createHash('sha256').update(script).digest('base64')}'`);
-  });
-  it('has a privacy notice and no legacy or parallel Cloudflare beacon', () => {
     const page = privacyPage('/assets/style.css', 'https://strudelify.arthurenard.me');
-    expect(page).toContain('seven days');
-    expect(page).toContain('midnight UTC');
-    expect(page).toContain('pseudonymous');
-    expect(page).toContain('Global Privacy Control');
-    expect(page).toContain(ANALYTICS_CSP_HASH);
-    expect(page).not.toContain('cloudflareinsights.com/beacon');
+    for (const phrase of ['seven days', 'staged off', 'pseudonymous', 'not prove', 'Global Privacy Control', 'audience-optout']) expect(page).toContain(phrase);
+    expect(page).not.toContain('35 days');
     expect(page.split(ANALYTICS_SCRIPT)).toHaveLength(2);
+    expect(page).not.toContain('cloudflareinsights.com/beacon');
+  });
+  it('uses bounded search/load buckets', () => {
+    expect([0, 1, 5, 6, 12, 13].map(resultBucket)).toEqual(['0', '1-5', '1-5', '6-12', '6-12', '13+']);
+    expect([1, 1000, 3000, 10000].map(durationBucket)).toEqual(['lt1s', '1-3s', '3-10s', '10s+']);
   });
 });

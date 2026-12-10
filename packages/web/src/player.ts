@@ -7,12 +7,16 @@ import { el, toast, setStatus } from './dom.js';
 import { state, type Current } from './state.js';
 import { ed, editorEl, audioContext, preloadLocalDrums, warmSounds, type Pattern } from './repl.js';
 import { updatePosition } from './timeline.js';
+import { audience } from './audience.js';
 
 /** Bars whose sounds are loaded before playback starts; the rest of the song loads while it plays. */
 const WARM_BARS = 8;
 
-export function setStarted(v: boolean) {
+export function setStarted(v: boolean, reason: 'pause' | 'stop' = 'pause') {
+  audience.checkpoint();
+  if (state.started !== v) audience.transport(v ? 'play' : reason);
   state.started = v;
+  audience.rebase();
   el.play.classList.toggle('playing', v);
   el.play.setAttribute('aria-label', v ? 'Pause' : 'Play');
   el.play.title = v ? 'Pause (Space)' : 'Play (Space)';
@@ -20,6 +24,11 @@ export function setStarted(v: boolean) {
 }
 /** New code is being swapped in while playing (see `refresh`): the scheduler's pause and restart are not the user's. */
 let swapping = false;
+// Audio clock, not playhead position or wall time: seeking cannot add playback seconds.
+audience.clock(() => {
+  const ctx = audioContext();
+  return state.started && ed()?.repl.scheduler.started && !swapping && ctx?.state === 'running' ? ctx.currentTime : null;
+});
 
 /**
  * A hidden page (another tab, a covered window) has its timers slowed, to about one a second in some browsers.
@@ -110,7 +119,7 @@ export async function play(fromBar?: number) {
     setStarted(true);
     void warmRest(cur, pattern, bar + WARM_BARS);
   } catch (err) {
-    if (!stale()) toast(`Could not play: ${(err as Error).message}`, 'error');
+    if (!stale()) { audience.event('player_error', { stage: 'play' }); toast(`Could not play: ${(err as Error).message}`, 'error'); }
   } finally { el.play.removeAttribute('aria-busy'); }
 }
 
@@ -122,7 +131,9 @@ export async function play(fromBar?: number) {
 export async function refresh(bar: number) {
   const e = ed(), cur = state.current;
   if (!e || !cur || !state.started) return;
+  audience.checkpoint();
   swapping = true;
+  audience.rebase();
   try {
     e.repl.scheduler.pause();
     const pattern = await evaluateEditor();
@@ -134,9 +145,10 @@ export async function refresh(bar: number) {
     void warmRest(cur, pattern, bar + WARM_BARS);
   } catch (err) {
     swapping = false;
+    audience.event('player_error', { stage: 'refresh' });
     await stop();
     toast(`Could not play: ${(err as Error).message}`, 'error');
-  } finally { swapping = false; }
+  } finally { swapping = false; audience.rebase(); }
 }
 
 /** Hard stop: halt the scheduler and suspend the AudioContext so ringing notes are cut instantly. */
@@ -144,8 +156,10 @@ export async function stop(reset = false) {
   const e = ed();
   if (!e) return;
   state.pausedBar = reset ? 0 : Math.floor(currentBar());
+  audience.checkpoint();
+  // Mark the transition before scheduler.stop() can emit its own synchronous update.
+  setStarted(false, reset ? 'stop' : 'pause');
   e.repl.scheduler.stop();
-  setStarted(false);
   state.pendingSeek = null;
   try { await audioContext()?.suspend(); } catch { /* not created yet */ }
   if (state.current) updatePosition(state.pausedBar, true);
@@ -155,6 +169,7 @@ export async function stop(reset = false) {
 export function jump(bar: number) {
   const s = ed()?.repl.scheduler;
   if (!s) return;
+  audience.checkpoint();
   s.lastEnd = bar;
   s.num_ticks_since_cps_change = 0;
   state.pendingSeek = { bar, until: performance.now() + 400 };
