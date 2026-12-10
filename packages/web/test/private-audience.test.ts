@@ -9,9 +9,12 @@ const id = 'the-beatles--hey-jude';
 function run(host = 'strudelify.arthurenard.me', navigator: Record<string, any> = {}, window: Record<string, any> = {}, path = '/', referrer = '', rich = true) {
   const scripts: Record<string, any>[] = [], sends: any[] = [], listeners: Record<string, Function[]> = {}, timers = new Map<number, Function>();
   let now = 0;
+  const control = { checked: false, addEventListener: (name: string, fn: Function) => (listeners['control:' + name] ??= []).push(fn) };
+  const status = { textContent: '' };
   const document = {
+    readyState: 'complete',
     referrer, visibilityState: 'visible',
-    getElementById: (id: string) => scripts.find(s => s.id === id),
+    getElementById: (id: string) => id === 'audience-optout' ? control : id === 'audience-optout-status' ? status : scripts.find(s => s.id === id),
     createElement: () => ({ attrs: {} as Record<string, string>, setAttribute(k: string, v: string) { this.attrs[k] = v; } }),
     head: { appendChild: (script: Record<string, any>) => scripts.push(script) },
     addEventListener: (name: string, fn: Function) => (listeners[name] ??= []).push(fn),
@@ -25,7 +28,7 @@ function run(host = 'strudelify.arthurenard.me', navigator: Record<string, any> 
   window.umami = { track: (name: string, data: any) => { const out = beforeSend('event', { website, name, data }); if (out) sends.push(JSON.parse(JSON.stringify(out))); } };
   const metrics = window.strudelifyMetrics;
   if (metrics) { metrics.catalogue([id, 'queen--bohemian-rhapsody']); metrics.flush(); sends.length = 0; }
-  return { ctx, scripts, navigator, window, document, sends, metrics, beforeSend,
+  return { ctx, scripts, navigator, window, document, sends, metrics, beforeSend, control, status,
     advance(ms: number) { now += ms; }, sample() { timers.get(5000)?.(); },
     fire(name: string, event: any = { isTrusted: true }) { for (const fn of listeners[name] ?? []) fn(event); } };
 }
@@ -125,6 +128,56 @@ describe('bounded native audience configuration', () => {
     expect(r.sends).toHaveLength(0); r.fire('pagehide');
     expect(r.sends).toHaveLength(24);
   });
+
+  for (const boundary of ['checkbox', 'storage', 'storage-clear', 'beforeSend', 'sample', 'event']) {
+    it(`forgets queued history and disabled time across ${boundary}, even between samples`, () => {
+      const storage = new Map<string, string>();
+      const localStorage = { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v), removeItem: (k: string) => storage.delete(k) };
+      const r = run(undefined, {}, { localStorage }); let audio = 0;
+      r.metrics.song(id); r.metrics.clock(() => audio);
+      r.fire('pointerdown'); r.advance(6000); audio = 6; r.sample();
+      r.metrics.transport('play'); // queued events and both duration accumulators must be discarded
+      if (boundary === 'checkbox') { r.control.checked = true; r.fire('control:change'); }
+      else {
+        storage.set('umami.disabled', '1');
+        if (boundary.startsWith('storage')) r.fire('storage', { key: boundary === 'storage-clear' ? null : 'umami.disabled' });
+        else if (boundary === 'beforeSend') expect(r.beforeSend('event', { website })).toBe(false);
+        else if (boundary === 'sample') r.sample();
+        else r.metrics.transport('pause');
+      }
+      // No cadence sample between local/cross-tab off and on: the original privacy bug.
+      r.advance(13000); audio = 19;
+
+      if (boundary === 'checkbox') { r.control.checked = false; r.fire('control:change'); }
+      else {
+        storage.delete('umami.disabled');
+        if (boundary.startsWith('storage')) r.fire('storage', { key: boundary === 'storage-clear' ? null : 'umami.disabled' });
+        else expect(r.beforeSend('event', { website })).toEqual({ website, hostname: 'strudelify.arthurenard.me', url: '/', referrer: '' });
+      }
+      r.metrics.flush(); expect(r.sends).toEqual([]);
+      r.advance(6000); audio = 25; r.metrics.flush();
+      expect(r.sends).toEqual([{ website, hostname: 'strudelify.arthurenard.me', url: '/', referrer: '', name: 'playback_time', data: { song_id: id, seconds: 6 } }]);
+      r.fire('pointerdown'); r.advance(6000); audio = 31; r.metrics.flush();
+      expect(r.sends.filter(s => s.name === 'engaged_time').map(s => s.data.seconds)).toEqual([5]);
+    });
+  }
+  for (const signal of ['gpc', 'dnt', 'blocked-storage']) {
+    it(`drops history when beforeSend observes ${signal}, and needs a new foreground interaction`, () => {
+      let blocked = false;
+      const r = run(undefined, {}, { localStorage: { getItem() { if (blocked) throw new Error('blocked'); return null; } } });
+      let audio = 0; r.metrics.song(id); r.metrics.clock(() => audio);
+      r.fire('pointerdown'); r.advance(6000); audio = 6; r.sample();
+      if (signal === 'gpc') r.navigator.globalPrivacyControl = true;
+      else if (signal === 'dnt') r.navigator.doNotTrack = '1';
+      else blocked = true;
+      expect(r.beforeSend('event', { website })).toBe(false);
+      r.advance(13000); audio = 19; r.fire('pointerdown');
+      r.navigator.globalPrivacyControl = false; r.navigator.doNotTrack = '0'; blocked = false;
+      expect(r.beforeSend('event', { website })).toBeTruthy(); r.metrics.flush(); expect(r.sends).toEqual([]);
+      r.advance(6000); audio = 25; r.metrics.flush();
+      expect(r.sends.map(s => [s.name, s.data.seconds])).toEqual([['playback_time', 6]]);
+    });
+  }
   it('has exact CSP bytes after compaction and truthful bounded measurement privacy copy', () => {
     const script = compact(ANALYTICS_SCRIPT).match(/^<script>([\s\S]*)<\/script>$/)![1];
     expect(script).toBe(PRIVATE_AUDIENCE_BOOTSTRAP);

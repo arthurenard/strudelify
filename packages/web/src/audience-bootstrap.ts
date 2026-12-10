@@ -7,7 +7,7 @@ export const PRIVATE_AUDIENCE_BOOTSTRAP = String.raw`(function(){
   var hosts=['strudelify.arthurenard.me','strudelify.pages.dev'];
   var website='aaf010d4-f2b0-4554-83b2-942e0f12db5d';
   var rich=false;
-  var memoryOptOut=false,storageBlocked=false;
+  var memoryOptOut=false,storageBlocked=false,previouslyEnabled,resetMetrics=function(){};
   function preference(){try{return !!window.localStorage.getItem('umami.disabled');}catch(e){storageBlocked=true;return true;}}
   function signal(){return navigator.globalPrivacyControl===true||navigator.doNotTrack==='1'||navigator.doNotTrack==='yes'||window.doNotTrack==='1'||window.doNotTrack==='yes';}
   function optedOut(){return memoryOptOut||preference()||signal();}
@@ -23,15 +23,24 @@ export const PRIVATE_AUDIENCE_BOOTSTRAP = String.raw`(function(){
     control.addEventListener('change',function(){
       memoryOptOut=control.checked;
       try{if(memoryOptOut)window.localStorage.setItem('umami.disabled','1');else window.localStorage.removeItem('umami.disabled');storageBlocked=false;}catch(e){storageBlocked=true;memoryOptOut=true;}
+      resetMetrics(enabled());
       updateControl();
     });
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',bindControl,{once:true});else bindControl();
-  window.addEventListener('storage',function(e){if(e.key==='umami.disabled'||e.key===null){memoryOptOut=false;updateControl();}});
-  function enabled(){return hosts.indexOf(location.hostname)>=0&&!optedOut();}
+  window.addEventListener('storage',function(e){if(e.key==='umami.disabled'||e.key===null){memoryOptOut=false;resetMetrics(enabled());updateControl();}});
+  function enabled(){var allowed=hosts.indexOf(location.hostname)>=0&&!optedOut();if(!allowed||previouslyEnabled!==allowed)resetMetrics(allowed);previouslyEnabled=allowed;return allowed;}
   if(!enabled()||document.getElementById('private-audience'))return;
   var songIds=new Set(),song='',queue=[],clock=null,lastClock=null,playSeconds=0,activeSeconds=0;
   var lastSample=performance.now(),lastInteraction=-Infinity,wasVisible=document.visibilityState==='visible';
+
+  /* Forget history at privacy boundaries; retain the public song and clock provider only.
+     A fresh allowed snapshot counts future playback, never the disabled interval. */
+  if(rich)resetMetrics=function(allowed){
+    queue=[];playSeconds=0;activeSeconds=0;lastClock=null;
+    lastSample=performance.now();lastInteraction=-Infinity;wasVisible=document.visibilityState==='visible';
+    if(allowed){var value=null;try{value=clock?clock():null;}catch(e){}if(typeof value==='number'&&Number.isFinite(value))lastClock=value;}
+  };
 
   var rules={search_used:{results:['0','1-5','6-12','13+']},browse_used:{surface:['palette','artists']},song_opened:{song_id:'song'},track_change:{song_id:'song'},play:{song_id:'song'},pause:{song_id:'song'},stop:{song_id:'song'},playback_time:{song_id:'song',seconds:'playSeconds'},engaged_time:{seconds:'activeSeconds'},copy_code:{song_id:'song'},export_code:{song_id:'song'},share_code:{song_id:'song'},load_ready:{stage:['catalogue','song'],duration:['lt1s','1-3s','3-10s','10s+']},load_error:{stage:['catalogue','song']},player_error:{stage:['play','refresh']}};
   function page(){var p=location.pathname;if(p==='/')return ['home','/'];if(/^\/song\/[^/]+\/$/.test(p))return ['song','/song/'];if(/^\/artist\/[^/]+\/$/.test(p))return ['artist','/artist/'];if(/^\/artists\/(?:[a-z]|0-9|other)?\/?$/.test(p))return ['artists','/artists/'];if(p==='/privacy.html')return ['privacy',p];return ['notfound','/404.html'];}
@@ -66,7 +75,7 @@ export const PRIVATE_AUDIENCE_BOOTSTRAP = String.raw`(function(){
   }
   function sample(){
     var now=performance.now(),visible=document.visibilityState==='visible';
-    if(!enabled()){queue=[];playSeconds=0;activeSeconds=0;lastClock=null;lastSample=now;wasVisible=visible;return;}
+    if(!enabled())return;
     if(visible&&wasVisible){activeSeconds+=Math.max(0,Math.min(now,lastInteraction+30000)-lastSample)/1000;}
     lastSample=now;wasVisible=visible;
     var value=null;try{value=clock?clock():null;}catch(e){}
@@ -98,7 +107,7 @@ export const PRIVATE_AUDIENCE_BOOTSTRAP = String.raw`(function(){
     rebase:function(){lastClock=null;sample();},
     flush:flush
   };
-  function interaction(e){if(!e.isTrusted||document.visibilityState!=='visible')return;sample();lastInteraction=performance.now();}
+  function interaction(e){if(!enabled()||!e.isTrusted||document.visibilityState!=='visible')return;sample();lastInteraction=performance.now();}
   document.addEventListener('pointerdown',interaction,{passive:true});
   document.addEventListener('focusin',function(e){if(navigator.userActivation&&navigator.userActivation.isActive)interaction(e);},{passive:true});
   document.addEventListener('wheel',interaction,{passive:true});

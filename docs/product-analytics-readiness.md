@@ -30,8 +30,19 @@ STRUDELIFY_BASE=/ SITE_URL=https://strudelify.arthurenard.me npm run build:web
 ANALYTICS_BASELINE_DIST=/path/to/baseline/packages/web/dist node tools/product-analytics-audit.mjs
 NATIVE_SCRIPT=/path/to/verified/native/script.js CHROME_PATH=/path/to/chromium node tools/product-analytics-browser.mjs
 EXERCISE_STAGED_RICH=1 NATIVE_SCRIPT=/path/to/verified/native/script.js CHROME_PATH=/path/to/chromium node tools/product-analytics-browser.mjs
+NATIVE_SCRIPT=/path/to/verified/native/script.js CHROME_PATH=/path/to/chromium node tools/product-analytics-transition-browser.mjs
 ```
 
 The rich browser fixture changes only intercepted HTML response bytes and recomputes their CSP hash, never source or generated files. All collector requests terminate in an isolated test sink; this is not backend ingestion acceptance. Runtime sample-bank JSON is fetched read-only from the existing GitHub provider so the unmodified REPL can initialize; other external requests are blocked. The oscillator in the editor is a test canary, not transmitted.
 
 The full 13,622-song catalogue was copied into this worktree from the existing complete local build; no minimal replacement catalogue was published. Full build, all generated CSP hashes, and body/CSS parity are checked. Known baseline real-database tests fail for the Pink Floyd part-2 ID and Coolio popular-pool ID; the existing search-speed assertion can also fail under concurrent load. Those expectations were not changed. See shared readiness/proof files for actual counts and failures rather than treating partial test passes as a green full suite.
+
+## Privacy-transition correction (local only)
+
+Local checkbox changes (both opt-out and clearing), same-origin preference storage events (including `clear()`), and observed disabled/re-enabled states synchronously discard the queued metrics, playback/foreground accumulators, old clock baseline and recent-interaction timing. Only the public catalogue/song and clock provider remain. An allowed transition takes a fresh clock snapshot so future advancing playback can count without replaying the disabled interval; foreground estimates require a new allowed interaction. Clearing remains removal of an opt-out, not consent or a rich-mode activation switch. `var rich=false;`, schema v2, native SDK, player logic and public privacy copy remain unchanged.
+
+Verified bootstrap source SHA-256: `738433a865b2627fa4866a5d3525e40cb2e65fa2da7ac31b182a20b195326a74`.
+
+Verification: typecheck; 22 focused tests (the original 13 plus nine transition regressions); 11 default native-browser cases, 11 extended default action cases, four independent native policy cases, 11 held-rich cases and six deterministic native transition cases pass. The six new native cases cover local control, real cross-tab preference/clear events, beforeSend, GPC and DNT, with 13 simulated seconds disabled between samples, zero replay/disabled sends, and exactly six subsequent playback seconds. Native SDK SHA-256 remains `8c5e17520ac5466715840b532e861f07813f2eda6273ad1a3aaedbfde68eefa3`. All analytics requests terminate in isolated test sinks. Rich fixture response substitutions never alter generated files.
+
+The final serial full suite has 583 passes and the same two catalogue-dependent failures reproduced on baseline; it is not a green full-suite claim. Twelve publisher/verifier tests pass. Full-catalogue HTML/CSP audit passes (18,090 loaders, 340 redirects, 18,089 unchanged nonprivacy bodies and unchanged CSS). Exact commands, hashes, outputs and the local commit receipt are in task-root `privacy-transition-fix-proof.json`; prior review proofs are preserved. This correction is not backend ingestion acceptance or global rich-activation readiness. The locally rebuilt manifest names the pre-fix commit because it was built before the scoped fix commit; use a fresh SHA-correct CI build for any separately authorized publication.
