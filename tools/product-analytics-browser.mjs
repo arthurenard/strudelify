@@ -13,7 +13,13 @@ const DIST = path.join(ROOT, 'packages/web/dist');
 const native = fs.readFileSync(process.env.NATIVE_SCRIPT);
 const results = [];
 const routeHandlers = new WeakMap();
-const richFixture = process.env.EXERCISE_STAGED_RICH === '1';
+const shippedMode = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').match(/var rich=(false|true);/)?.[1];
+assert.ok(shippedMode, 'generated HTML must declare its actual rich mode');
+const shippedRich = shippedMode === 'true';
+const legacyOffFixture = process.env.EXERCISE_LEGACY_OFF === '1';
+const richMode = legacyOffFixture ? false : shippedRich;
+const networkFailure = process.env.ANALYTICS_NETWORK_FAILURE === '1';
+let htmlSubstitutions = 0;
 const browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required', '--mute-audio'] });
 const mime = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff': 'font/woff', '.woff2': 'font/woff2', '.flac': 'audio/flac', '.mid': 'audio/midi' };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -42,6 +48,7 @@ async function fixture(host, signal, scenario) {
         if (req.method() === 'OPTIONS') return req.respond({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST' } });
         assert.equal(url.pathname, '/api/send');
         sends.push({ headers: req.headers(), body: JSON.parse(req.postData()) });
+        if (networkFailure) return req.abort(); // analytics failure must not affect the application
         return req.respond({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: '{}' }); // test-only sink
       }
       // Read-only runtime sample-bank metadata is necessary for the unmodified REPL to initialize.
@@ -50,14 +57,16 @@ async function fixture(host, signal, scenario) {
       let file = path.resolve(DIST, '.' + decodeURIComponent(url.pathname));
       if (!file.startsWith(DIST + '/') && file !== DIST) return req.abort();
       if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
+      if (!fs.existsSync(file) && fs.existsSync(file + '.html')) file += '.html'; // Pages clean-HTML alias
       if (!fs.existsSync(file)) return req.respond({ status: 404, body: '' });
       return req.respond({ status: 200, contentType: mime[path.extname(file)] || 'application/octet-stream', headers: { 'referrer-policy': 'no-referrer' }, body: (() => {
         const bytes = fs.readFileSync(file);
-        if (!richFixture || path.extname(file) !== '.html') return bytes;
+        if (!legacyOffFixture || path.extname(file) !== '.html') return bytes;
         const html = bytes.toString();
-        const body = html.match(/<script>((?:(?!<\/script>)[\s\S])*var rich=false;[\s\S]*?)<\/script>/)?.[1];
+        const body = html.match(/<script>((?:(?!<\/script>)[\s\S])*var rich=(?:false|true);[\s\S]*?)<\/script>/)?.[1];
         if (!body) return bytes;
-        const changed = body.replace('var rich=false;', 'var rich=true;');
+        const changed = body.replace(/var rich=(?:false|true);/, 'var rich=false;');
+        htmlSubstitutions++;
         const hash = x => createHash('sha256').update(x).digest('base64');
         return html.replace(body, changed).replaceAll(hash(body), hash(changed));
       })() });
@@ -82,7 +91,7 @@ async function fixture(host, signal, scenario) {
     assert.equal(storage.cookies, ''); assert.ok(!storage.local.concat(storage.session).some(k => /umami|audience|metrics/i.test(k)));
     results.push({ host, signal, passed: true, scriptRequests: scripts.length, eventNames: sends.map(s => s.body.payload.name ?? 'pageview'), sends: sends.map(s => s.body), storage });
   } catch (error) { results.push({ host, signal, passed: false, error: String(error), errors, scriptRequests: scripts.length, debug: await page.evaluate(() => ({ path: location.pathname, status: document.getElementById('status')?.textContent, banner: document.querySelector('.banner')?.textContent, editor: !!document.getElementById('editor')?.editor, text: document.body.innerText.slice(-1800), script: document.getElementById('private-audience')?.outerHTML, policy: window.__policyViolations })), sends: sends.map(s => s.body) }); throw error; }
-  finally { await context.close(); fs.writeFileSync(process.env.ANALYTICS_PROOF || path.join(ROOT, '../browser-proof.json'), JSON.stringify({ fixtureOnly: true, externalAnalyticsRequestsBlocked: true, sampleMetadataReadOnly: true, nativeSha256: createHash('sha256').update(native).digest('hex'), results }, null, 2) + '\n'); }
+  finally { await context.close(); fs.writeFileSync(process.env.ANALYTICS_PROOF || path.join(ROOT, '../browser-proof.json'), JSON.stringify({ fixtureOnly: true, externalAnalyticsRequestsBlocked: true, sampleMetadataReadOnly: true, shippedRich, legacyOffFixture, effectiveRich: richMode, networkFailure, htmlSubstitutions, nativeSha256: createHash('sha256').update(native).digest('hex'), results }, null, 2) + '\n'); }
 }
 try {
   for (const [host, signal] of [['strudelify.arthurenard.me', 'gpc'], ['strudelify.arthurenard.me', 'dnt'], ['strudelify.arthurenard.me', 'dnt-yes'], ['preview.strudelify.pages.dev', null]]) {
@@ -101,7 +110,11 @@ try {
       await page.click('#results .opt');
       await page.waitForFunction(() => !!document.getElementById('editor')?.editor?.code && !document.getElementById('song').classList.contains('loading'), { timeout: 60000 });
       // Existing editor/transport with a deterministic oscillator avoids external sample dependencies.
-      await page.evaluate(() => document.getElementById('editor').editor.setCode("note('c3 e3 g3').s('sine') /* PRIVATE_CANARY */"));
+      await page.evaluate(() => {
+        window.__downloadBlobs = new Map(); const original = URL.createObjectURL;
+        URL.createObjectURL = function(blob) { const url = original.call(URL, blob); window.__downloadBlobs.set(url, blob); return url; };
+        document.getElementById('editor').editor.setCode("note('c3 e3 g3').s('sine') /* PRIVATE_CANARY */");
+      });
       await page.click('#play');
       await page.waitForFunction(() => document.getElementById('play').getAttribute('aria-label') === 'Pause');
       const start = await page.evaluate(() => getAudioContext().currentTime);
@@ -121,7 +134,7 @@ try {
       const paused = await page.evaluate(() => getAudioContext().currentTime);
       assert.ok(Math.abs(end - paused) < .1, 'pause freezes the actual audio clock');
       await page.evaluate(() => window.strudelifyMetrics?.flush()); await sleep(500);
-      if (!richFixture) {
+      if (!richMode) {
         assert.ok(sends.length >= 1); assert.ok(sends.every(s => !s.body.payload.name && s.body.payload.url === '/'));
         const before = sends.length;
         await page.evaluate(() => { window.umami.track('play', { song_id: 'the-beatles--eleanor-rigby' }); window.umami.identify('PRIVATE_CANARY'); });
@@ -133,9 +146,12 @@ try {
       assert.equal(sends.filter(s => s.body.payload.name === 'play').length, 1);
       assert.equal(sends.filter(s => s.body.payload.name === 'pause').length, 1);
       await page.click('#download');
+      const download = await page.evaluate(async () => ({ name: document.getElementById('download').download, code: await window.__downloadBlobs.get(document.getElementById('download').href).text() }));
+      assert.ok(download.name.endsWith('.strudel.js')); assert.ok(download.code.includes('PRIVATE_CANARY'));
       // Clipboard permission is scoped to this isolated context; only code-copy button action is measured.
       await page.browserContext().overridePermissions('https://' + host, ['clipboard-write', 'clipboard-read', 'clipboard-sanitized-write']);
       await page.bringToFront(); await page.click('#copy'); await sleep(300);
+      assert.ok((await page.evaluate(() => navigator.clipboard.readText())).includes('PRIVATE_CANARY'));
       await page.evaluate(() => { const link = document.getElementById('open'); link.target = '_self'; link.addEventListener('click', e => e.preventDefault(), { once: true }); link.click(); });
       await page.evaluate(() => window.strudelifyMetrics?.flush()); await sleep(500);
       const names = sends.map(s => s.body.payload.name);
@@ -182,12 +198,15 @@ try {
     // Restore only this fixture's accessor for the generic storage inspection below.
     await page.evaluate(() => Object.defineProperty(window, 'localStorage', { value: {} }));
   });
-  for (const pathName of ['/artist/the-beatles/', '/artists/', '/privacy.html']) {
+  for (const pathName of ['/artist/the-beatles/', '/artists', '/privacy']) {
     await fixture('strudelify.arthurenard.me', null, async (page, sends, scripts) => {
       await page.goto('https://strudelify.arthurenard.me' + pathName + '?private=PRIVATE_CANARY', { waitUntil: 'domcontentloaded' });
       await page.waitForFunction(() => !!window.umami); await page.evaluate(() => window.strudelifyMetrics?.flush()); await sleep(200);
       assert.equal(scripts.length, 1); assert.ok(sends.length >= 1);
+      const category = pathName.startsWith('/artist/') ? '/artist/' : pathName === '/artists' ? '/artists/' : '/privacy.html';
+      assert.ok(sends.every(s => s.body.payload.url === (richMode ? category : '/')));
     });
   }
-  console.log(JSON.stringify({ passed: results.length, nativeSha256: createHash('sha256').update(native).digest('hex') }));
+  if (!legacyOffFixture) assert.equal(htmlSubstitutions, 0, 'actual shipped HTML must not be rewritten');
+  console.log(JSON.stringify({ passed: results.length, shippedRich, legacyOffFixture, networkFailure, htmlSubstitutions, nativeSha256: createHash('sha256').update(native).digest('hex') }));
 } finally { await browser.close(); }

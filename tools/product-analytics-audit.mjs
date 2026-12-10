@@ -7,6 +7,10 @@ import { createHash } from 'node:crypto';
 const root = path.resolve(import.meta.dirname, '..');
 const out = path.join(root, 'packages/web/dist');
 const baseline = process.env.ANALYTICS_BASELINE_DIST;
+const source = fs.readFileSync(path.join(root, 'packages/web/src/audience-bootstrap.ts'), 'utf8');
+const shippedRich = source.match(/var rich=(false|true);/)?.[1];
+assert.ok(shippedRich, 'source must contain an explicit rich mode');
+if (process.env.EXPECT_RICH) assert.equal(shippedRich, process.env.EXPECT_RICH, 'expected publication mode');
 const files = fs.readdirSync(out, { recursive: true }).filter(f => f.endsWith('.html'));
 let redirected = 0, authorized = 0, bodiesCompared = 0;
 for (const file of files) {
@@ -15,7 +19,7 @@ for (const file of files) {
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].filter(m => m[1].includes("s.id='private-audience'"));
   assert.equal(scripts.length, 1, file + ' native loaders');
   const body = scripts[0][1];
-  assert.ok(body.includes('var rich=false;'), file + ' must ship disabled');
+  assert.equal(body.match(/var rich=(false|true);/)?.[1], shippedRich, file + ' must match actual source mode');
   const hash = `'sha256-${createHash('sha256').update(body).digest('base64')}'`;
   const csp = html.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1];
   assert.ok(csp, file + ' CSP missing');
@@ -41,7 +45,7 @@ if (baseline) {
   const css = fs.readdirSync(path.join(out, 'assets')).filter(f => f.endsWith('.css'));
   for (const file of css) assert.ok(fs.readFileSync(path.join(out, 'assets', file)).equals(fs.readFileSync(path.join(baseline, 'assets', file))), 'CSS byte parity: ' + file);
 }
-const proof = { allHtml: files.length, redirected, authorized, bodiesCompared, cssByteParity: !!baseline, richRuntimeShippedDisabled: true, catalogueEntries: JSON.parse(fs.readFileSync(path.join(out, 'db/index.json'))).length };
+const proof = { allHtml: files.length, redirected, authorized, bodiesCompared, cssByteParity: !!baseline, shippedRich: shippedRich === 'true', catalogueEntries: JSON.parse(fs.readFileSync(path.join(out, 'db/index.json'))).length };
 const destination = process.env.ANALYTICS_AUDIT || path.join(root, '../generated-byte-proof.json');
 fs.writeFileSync(destination, JSON.stringify(proof, null, 2) + '\n');
 console.log(JSON.stringify(proof));

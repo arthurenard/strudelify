@@ -6,7 +6,7 @@ import { durationBucket, resultBucket } from '../src/audience.js';
 
 const website = 'aaf010d4-f2b0-4554-83b2-942e0f12db5d';
 const id = 'the-beatles--hey-jude';
-function run(host = 'strudelify.arthurenard.me', navigator: Record<string, any> = {}, window: Record<string, any> = {}, path = '/', referrer = '', rich = true) {
+function run(host = 'strudelify.arthurenard.me', navigator: Record<string, any> = {}, window: Record<string, any> = {}, path = '/', referrer = '', rich?: boolean) {
   const scripts: Record<string, any>[] = [], sends: any[] = [], listeners: Record<string, Function[]> = {}, timers = new Map<number, Function>();
   let now = 0;
   const control = { checked: false, addEventListener: (name: string, fn: Function) => (listeners['control:' + name] ??= []).push(fn) };
@@ -23,7 +23,7 @@ function run(host = 'strudelify.arthurenard.me', navigator: Record<string, any> 
   window.localStorage ??= { getItem: () => null };
   const ctx = { location: { hostname: host, pathname: path, search: '?utm_campaign=github&email=PRIVATE' }, navigator, window, document, URL, URLSearchParams,
     performance: { now: () => now }, setInterval: (fn: Function, ms: number) => timers.set(ms, fn) };
-  runInNewContext(rich ? PRIVATE_AUDIENCE_BOOTSTRAP.replace('var rich=false;', 'var rich=true;') : PRIVATE_AUDIENCE_BOOTSTRAP, ctx);
+  runInNewContext(rich === undefined ? PRIVATE_AUDIENCE_BOOTSTRAP : PRIVATE_AUDIENCE_BOOTSTRAP.replace(/var rich=(?:false|true);/, `var rich=${rich};`), ctx);
   const beforeSend = window.privateAudienceBeforeSend;
   window.umami = { track: (name: string, data: any) => { const out = beforeSend('event', { website, name, data }); if (out) sends.push(JSON.parse(JSON.stringify(out))); } };
   const metrics = window.strudelifyMetrics;
@@ -34,11 +34,30 @@ function run(host = 'strudelify.arthurenard.me', navigator: Record<string, any> 
 }
 
 describe('bounded native audience configuration', () => {
-  it('ships root-only daily mode with all richer events and runtime staged off', () => {
+  it('preserves explicit legacy-OFF fixture root pageviews and rejects richer events', () => {
     const r = run(undefined, {}, {}, '/song/private-slug/', '', false);
     expect(r.metrics).toBeUndefined();
     expect(r.beforeSend('event', { website, id: undefined }).url).toBe('/');
     expect(r.beforeSend('event', { website, name: 'play', data: { song_id: id } })).toBe(false);
+  });
+  it('ships production-ON without fixture substitution and still requires catalogue IDs', () => {
+    expect(PRIVATE_AUDIENCE_BOOTSTRAP).toContain('var rich=true;');
+    const r = run(); expect(r.metrics).toBeDefined();
+    expect(r.beforeSend('event', { website, name: 'play', data: { song_id: id } }).data).toEqual({ song_id: id });
+    expect(r.beforeSend('event', { website, name: 'play', data: { song_id: 'private-user-id' } })).toBe(false);
+    expect(r.status.textContent).toContain('does not supply consent to other tracking');
+    expect(r.status.textContent).not.toContain('richer measurement remains disabled');
+    expect(run(undefined, {}, {}, '/', '', false).status.textContent).toContain('richer measurement remains disabled');
+  });
+  it.each([
+    ['/privacy', '/privacy.html'], ['/privacy/', '/privacy.html'], ['/privacy.html', '/privacy.html'],
+    ['/artists', '/artists/'], ['/artists/', '/artists/'], ['/artists/index.html', '/artists/'],
+    ['/artists/a', '/artists/'], ['/artists/a/', '/artists/'], ['/artists/a/index.html', '/artists/'],
+    ['/artists/0-9', '/artists/'], ['/artists/other/', '/artists/'],
+    ['/artist/the-beatles', '/artist/'], ['/song/private-slug', '/song/'], ['/arbitrary/private-slug', '/404.html'],
+  ])('only emits a fixed category for route alias %s', (path, category) => {
+    const r = run(undefined, {}, {}, path, 'https://private.invalid/?secret=PRIVATE');
+    expect(r.beforeSend('event', { website, url: '/PRIVATE?secret=PRIVATE', referrer: 'PRIVATE' })).toEqual({ website, hostname: 'strudelify.arthurenard.me', url: category, referrer: '' });
   });
   it('honors native preference before loading and fails closed if preference storage is blocked', () => {
     expect(run(undefined, {}, { localStorage: { getItem: () => '1' } }).scripts).toHaveLength(0);
@@ -183,7 +202,8 @@ describe('bounded native audience configuration', () => {
     expect(script).toBe(PRIVATE_AUDIENCE_BOOTSTRAP);
     expect(ANALYTICS_CSP_HASH).toBe(`'sha256-${createHash('sha256').update(script).digest('base64')}'`);
     const page = privacyPage('/assets/style.css', 'https://strudelify.arthurenard.me');
-    for (const phrase of ['seven days', 'staged off', 'pseudonymous', 'not prove', 'Global Privacy Control', 'audience-optout']) expect(page).toContain(phrase);
+    for (const phrase of ['seven days', 'daily counters', 'pseudonymous', 'prove attention', 'Global Privacy Control', 'audience-optout', 'page views, not distinct people']) expect(page).toContain(phrase);
+    for (const phrase of ['staged off', 'pending separate', 'backend acceptance', 'monthly', 'being prepared']) expect(page).not.toContain(phrase);
     expect(page).not.toContain('35 days');
     expect(page.split(ANALYTICS_SCRIPT)).toHaveLength(2);
     expect(page).not.toContain('cloudflareinsights.com/beacon');

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Deterministic privacy transitions with unchanged native SDK and an isolated network sink.
- * Rich=true exists only in intercepted HTML, never source/generated output. No live sends.
+ * Uses actual unmodified production-ON HTML; only clocks/network are isolated. No live sends.
  */
 import puppeteer from 'puppeteer-core';
 import fs from 'node:fs';
@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 const root = path.resolve(import.meta.dirname, '..');
 const dist = path.join(root, 'packages/web/dist');
 const native = fs.readFileSync(process.env.NATIVE_SCRIPT);
-const hash = x => createHash('sha256').update(x).digest('base64');
+
 const website = 'aaf010d4-f2b0-4554-83b2-942e0f12db5d';
 const id = JSON.parse(fs.readFileSync(path.join(dist, 'db/index.json')))[0].id;
 const browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--mute-audio'] });
@@ -45,11 +45,9 @@ try {
         if (u.hostname !== 'strudelify.arthurenard.me') return req.abort();
         const file = path.resolve(dist, '.' + u.pathname);
         if (!file.startsWith(dist + '/') || !fs.existsSync(file) || !fs.statSync(file).isFile()) return req.respond({ status: 404, body: '' });
-        let body = fs.readFileSync(file);
+        const body = fs.readFileSync(file);
         if (file.endsWith('.html')) {
-          const html = body.toString(), script = html.match(/<script>((?:(?!<\/script>)[\s\S])*var rich=false;[\s\S]*?)<\/script>/)?.[1];
-          assert.ok(script); const changed = script.replace('var rich=false;', 'var rich=true;');
-          body = html.replace(script, changed).replaceAll(hash(script), hash(changed));
+          assert.ok(body.toString().includes('var rich=true;'), 'transition tests require actual production-ON HTML');
         }
         return req.respond({ status: 200, contentType: file.endsWith('.html') ? 'text/html' : 'text/css', headers: { 'referrer-policy': 'no-referrer' }, body });
       });
@@ -113,7 +111,7 @@ try {
   }
 } finally {
   await browser.close();
-  const proof = { fixtureOnly: true, liveAnalyticsRequests: 0, nativeSHA256: createHash('sha256').update(native).digest('hex'), results };
+  const proof = { fixtureOnly: true, actualShippedRich: true, htmlSubstitutions: 0, liveAnalyticsRequests: 0, nativeSHA256: createHash('sha256').update(native).digest('hex'), results };
   fs.writeFileSync(process.env.ANALYTICS_TRANSITION_PROOF || path.join(root, '../privacy-transition-browser.json'), JSON.stringify(proof, null, 2) + '\n');
 }
 assert.equal(results.length, 6);

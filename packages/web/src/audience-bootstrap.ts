@@ -6,7 +6,7 @@ export const PRIVATE_AUDIENCE_BOOTSTRAP = String.raw`(function(){
   'use strict';
   var hosts=['strudelify.arthurenard.me','strudelify.pages.dev'];
   var website='aaf010d4-f2b0-4554-83b2-942e0f12db5d';
-  var rich=false;
+  var rich=true;
   var memoryOptOut=false,storageBlocked=false,previouslyEnabled,resetMetrics=function(){};
   function preference(){try{return !!window.localStorage.getItem('umami.disabled');}catch(e){storageBlocked=true;return true;}}
   function signal(){return navigator.globalPrivacyControl===true||navigator.doNotTrack==='1'||navigator.doNotTrack==='yes'||window.doNotTrack==='1'||window.doNotTrack==='yes';}
@@ -15,7 +15,7 @@ export const PRIVATE_AUDIENCE_BOOTSTRAP = String.raw`(function(){
     var control=document.getElementById('audience-optout'),status=document.getElementById('audience-optout-status');
     if(!control||!status)return;
     control.checked=optedOut();
-    status.textContent=storageBlocked?'Preference storage is blocked. Audience measurement is disabled on this page; this cannot save a choice for other tabs or future visits. Do Not Track or Global Privacy Control can provide a browser-level signal.':signal()?'Your browser privacy signal disables audience measurement. Clearing this control cannot override that signal.':control.checked?'Audience measurement is disabled in this browser for this site. This choice is stored only as the non-identifying umami.disabled preference.':'No opt-out preference is saved. This is not consent to expanded analytics; richer measurement remains disabled.';
+    status.textContent=storageBlocked?'Preference storage is blocked. Audience measurement is disabled on this page; this cannot save a choice for other tabs or future visits. Do Not Track or Global Privacy Control can provide a browser-level signal.':signal()?'Your browser privacy signal disables audience measurement. Clearing this control cannot override that signal.':control.checked?'Audience measurement is disabled in this browser for this site. This choice is stored only as the non-identifying umami.disabled preference.':rich?'No opt-out preference is saved. Clearing an opt-out does not supply consent to other tracking.':'No opt-out preference is saved. This is not consent to expanded analytics; richer measurement remains disabled.';
   }
   function bindControl(){
     var control=document.getElementById('audience-optout');if(!control)return;
@@ -43,7 +43,7 @@ export const PRIVATE_AUDIENCE_BOOTSTRAP = String.raw`(function(){
   };
 
   var rules={search_used:{results:['0','1-5','6-12','13+']},browse_used:{surface:['palette','artists']},song_opened:{song_id:'song'},track_change:{song_id:'song'},play:{song_id:'song'},pause:{song_id:'song'},stop:{song_id:'song'},playback_time:{song_id:'song',seconds:'playSeconds'},engaged_time:{seconds:'activeSeconds'},copy_code:{song_id:'song'},export_code:{song_id:'song'},share_code:{song_id:'song'},load_ready:{stage:['catalogue','song'],duration:['lt1s','1-3s','3-10s','10s+']},load_error:{stage:['catalogue','song']},player_error:{stage:['play','refresh']}};
-  function page(){var p=location.pathname;if(p==='/')return ['home','/'];if(/^\/song\/[^/]+\/$/.test(p))return ['song','/song/'];if(/^\/artist\/[^/]+\/$/.test(p))return ['artist','/artist/'];if(/^\/artists\/(?:[a-z]|0-9|other)?\/?$/.test(p))return ['artists','/artists/'];if(p==='/privacy.html')return ['privacy',p];return ['notfound','/404.html'];}
+  function page(){var p=location.pathname;if(p==='/')return ['home','/'];if(/^\/song\/[^/]+\/?$/.test(p))return ['song','/song/'];if(/^\/artist\/[^/]+\/?$/.test(p))return ['artist','/artist/'];if(/^\/artists(?:\/(?:[a-z]|0-9|other)(?:\/|\/index\.html)?|\/index\.html|\/)?$/.test(p))return ['artists','/artists/'];if(/^\/privacy(?:\.html|\/)?$/.test(p))return ['privacy','/privacy.html'];return ['notfound','/404.html'];}
   function dataFor(name,data){
     if(!Object.prototype.hasOwnProperty.call(rules,name)||!data||typeof data!=='object'||Array.isArray(data))return false;
     var rule=rules[name],keys=Object.keys(rule),out={};
