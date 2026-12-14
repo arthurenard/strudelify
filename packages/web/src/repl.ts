@@ -2,8 +2,7 @@
  * The embedded Strudel REPL: lazy loading of the 2 MB bundle and typed access to the editor element.
  */
 import { el } from './dom.js';
-import { registerLocalDrums, preloadLocalDrums } from './samples.js';
-export { preloadLocalDrums };
+export { registerLocalDrums, preloadLocalDrums } from './samples.js';
 
 export interface Scheduler {
   started: boolean; lastEnd: number; num_ticks_since_cps_change: number; now(): number; pause(): void; stop(): void;
@@ -48,14 +47,20 @@ export const audioContext = (): AudioContext | undefined => (globalThis as { get
  * forgotten, so opening a song (or Retry) tries again instead of failing for good.
  */
 let replPromise: Promise<void> | null = null;
-export const loadRepl = (): Promise<void> => (replPromise ??= import('@strudel/repl').then(() => new Promise<void>((resolve) => {
-  const tick = () => (ed() ? resolve() : requestAnimationFrame(tick)); // the custom element upgrades on define
-  tick();
-})).then(async () => {
-  // Override only reviewed sample indices after the REPL has registered its default banks.
+export function deadline<T>(job: Promise<T>, ms: number): Promise<T> {
+  let timer: number;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => reject(new Error('Audio loading timed out')), ms);
+  });
+  return Promise.race([job, timeout]).finally(() => clearTimeout(timer));
+}
+
+export const loadRepl = (): Promise<void> => (replPromise ??= deadline(import('@strudel/repl').then(async () => {
+  await customElements.whenDefined('strudel-editor');
+  if (!ed()) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  if (!ed()) throw new Error('Editor unavailable');
   await ed()!.prebaked;
-  await registerLocalDrums();
-}).catch((error: unknown) => {
+}), 15000).catch((error: unknown) => {
   replPromise = null;
   throw error;
 }));
@@ -68,6 +73,7 @@ const getSound = (): SoundRegistry | undefined => (globalThis as { getSound?: So
 const WARM_AHEAD = 30;
 /** Sounds already fetched and decoded (name, sample index, pitch): a warm-up only asks for new ones. */
 const warmed = new Set<string>();
+const warming = new Map<string, Promise<void>>();
 
 /**
  * Fetch and decode the sounds a pattern plays between two cycles before they are needed. Strudel
@@ -79,17 +85,22 @@ const warmed = new Set<string>();
 export async function warmSounds(pattern: Pattern | undefined, from: number, to: number, cps: number): Promise<void> {
   const ctx = audioContext(), registry = getSound();
   if (!pattern || !ctx || !registry || !(to > from)) return;
-  const loads: Promise<unknown>[] = [];
+  const loads = new Set<Promise<void>>();
   for (const hap of pattern.queryArc(from, to)) {
     const v = hap.value;
     if (!v || !hap.hasOnset() || typeof v.s !== 'string') continue;
     const key = `${v.s}|${v.n ?? ''}|${v.note ?? v.freq ?? ''}`;
     if (warmed.has(key)) continue;
+    const pending = warming.get(key);
+    if (pending) { loads.add(pending); continue; }
     const sound = registry(v.s);
     if (!sound) continue;
-    warmed.add(key);
-    // Scheduled well ahead: a load that outlasts the trigger time is logged as "took too long"; unconnected, the source is never heard.
-    loads.push(Promise.resolve().then(() => sound.onTrigger(ctx.currentTime + WARM_AHEAD, v, () => {}, cps)).catch(() => warmed.delete(key)));
+    const job = deadline(Promise.resolve().then(() => sound.onTrigger(ctx.currentTime + WARM_AHEAD, v, () => {}, cps)), 8000)
+      .then(() => { warmed.add(key); })
+      .finally(() => warming.delete(key));
+    warming.set(key, job);
+    loads.add(job);
   }
-  await Promise.all(loads);
+  const results = await Promise.allSettled(loads);
+  for (const result of results) if (result.status === 'rejected') throw result.reason;
 }

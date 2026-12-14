@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { songFromMidi, compile, timeline, type IndexEntry } from '@strudelify/core';
+import { songFromMidi, render, type IndexEntry } from '@strudelify/core';
 import { cleanArtist, cleanTitle } from './metadata.js';
 import { words, readIds, writeIds, assignIds, scoreKey } from './ids.js';
 
@@ -73,10 +73,10 @@ async function importFrom(stage: string, limit: number) {
       const instrumental = song.tracks.filter(t => !t.vocal && t.role !== 'drums');
       if (!instrumental.length || instrumental.reduce((n, t) => n + t.notes.length, 0) < 32) throw Error('Insufficient instrumental notes');
       if (!validTranscription(song)) throw new Error('Invalid decoded MIDI events');
-      const code = compile(song, { timing: 'patterns', form: 'loop' });
+      const { code, timeline } = render(song, { timing: 'patterns', form: 'loop' });
       if (/\b(?:NaN|Infinity|undefined)\b/.test(code.split('\n').filter(l => !l.startsWith('//')).join('\n'))) throw Error('Non-finite output');
       if (code.length > 20000) throw Error('Main-loop code exceeds readability limit');
-      validatePattern(code, timeline(song, { form: 'loop', timing: 'patterns' }).bars);
+      validatePattern(code, timeline.bars);
       const entry: IndexEntry = { id, title: item.title, artist: item.artist, sources: ['midi'], bpm: song.meta.bpm,
         key: song.meta.tonic ? `${song.meta.tonic} ${song.meta.mode ?? ''}`.trim() : undefined,
         popularity: 1, files: { midi: `songs/${id}.mid` },

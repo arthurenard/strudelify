@@ -10,11 +10,12 @@
  * (see ids.ts), so a rebuild keeps every shared link; new songs are added to that file.
  */
 import fs from 'node:fs';
+import { promote } from './promote.js';
 import { transcriptionScore, validTranscription } from './quality.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { songFromMidi, parseMcgill, CHART_BONUS, type IndexEntry } from '@strudelify/core';
+import { songFromMidi, syncPlaybackKey, parseMcgill, CHART_BONUS, type IndexEntry } from '@strudelify/core';
 import { words, readIds, writeIds, assignIds, idKey } from './ids.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -49,7 +50,7 @@ function splitCsv(line: string): string[] {
 /** Directory entries in a fixed order, so the same inputs always give the same catalogue. */
 const listDir = (dir: string) => fs.readdirSync(dir).sort();
 
-/** The key the song page shows (see `loadSong`): the annotated tonic and mode where McGill has them, else the MIDI file's. */
+/** Initial key for each source. Combined entries go through syncPlaybackKey before publication. */
 interface KeyParts { tonic?: string; mode?: 'major' | 'minor' }
 interface Draft { title: string; artist: string; year?: number; mcgill?: string; midi?: string; midiScore: number; bpm?: number; mcgillKey: KeyParts; midiKey: KeyParts; variants: number }
 const keyName = (d: Draft): string | undefined => {
@@ -79,7 +80,7 @@ function checkInputs(): { rows: Record<string, string>[]; midiRoot: string; cura
   return { rows, midiRoot, curated };
 }
 
-function main() {
+async function main() {
   const { rows, midiRoot, curated } = checkInputs();
   const drafts = new Map<string, Draft>();
 
@@ -133,7 +134,7 @@ function main() {
   const known = readIds(IDS);
   const ids = assignIds([...drafts.values()], known);
   // Written beside the working database and swapped in at the end.
-  const next = `${OUT}.next`, previous = `${OUT}.previous`;
+  const next = `${OUT}.next`;
   fs.rmSync(next, { recursive: true, force: true });
   fs.mkdirSync(path.join(next, 'songs'), { recursive: true });
   try {
@@ -157,23 +158,19 @@ function main() {
       if (d.midi) sources.push('midi');
       entries.push({ id, ...(pinned?.sourceNote ? { sourceNote: pinned.sourceNote } : {}), ...(pinned?.drumKit ? { drumKit: pinned.drumKit } : {}), ...(pinned?.vocalChannels ? { vocalChannels: pinned.vocalChannels } : {}), ...(pinned?.beatScale ? { beatScale: pinned.beatScale } : {}), title: d.title, artist: d.artist, year: d.year, sources, bpm: d.bpm, key: keyName(d), popularity: d.variants + (d.mcgill ? CHART_BONUS : 0), files });
     }
+    for (const entry of entries) await syncPlaybackKey(entry, async file => fs.readFileSync(path.join(next, file)));
     // A reviewed replacement whose song the build no longer finds would silently revert to automatic selection.
     const unused = curated.filter((e) => !applied.has(e.id)).map((e) => e.id);
     if (unused.length) throw new Error(`Curated sources match no song of this build: ${unused.join(', ')}. Fix their ids in curated/manifest.json.`);
     entries.sort((a, b) => a.artist.localeCompare(b.artist, 'en') || a.title.localeCompare(b.title, 'en'));
     fs.writeFileSync(path.join(next, 'index.json'), JSON.stringify(entries));
 
-    fs.rmSync(previous, { recursive: true, force: true });
-    if (fs.existsSync(OUT)) fs.renameSync(OUT, previous);
-    fs.renameSync(next, OUT);
-    fs.rmSync(previous, { recursive: true, force: true });
-
     const recorded = new Map(known);
     for (const d of drafts.values()) recorded.set(idKey(d.artist, d.title), ids.get(d)!);
     const added = recorded.size - known.size;
     const built = new Set(entries.map((e) => e.id));
     const retired = [...known.values()].filter((id) => !built.has(id)).length;
-    if (added) writeIds(IDS, recorded);
+    promote(next, OUT, () => { if (added) writeIds(IDS, recorded); });
     const both = entries.filter((e) => e.sources.length === 2).length;
     console.log(`index: ${entries.length} songs (${both} with both sources) -> ${OUT}`);
     if (added) console.log(`${added} new song ids recorded in ${path.relative(process.cwd(), IDS)}: commit it so their links stay the same in later builds.`);

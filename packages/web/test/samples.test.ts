@@ -42,3 +42,14 @@ it('reports a missing drum bank before playback instead of accepting an error pa
   const {registerLocalDrums}=await import('../src/samples.js');
   await expect(registerLocalDrums()).rejects.toThrow('Could not load drum bank (404)');
 });
+
+it('retries failed drum registration and shares concurrent requests', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce({ ok: false, status: 500 })
+    .mockResolvedValue({ ok: true, json: async () => ({ kick: ['/audio/acoustic/test.wav'] }) });
+  vi.stubGlobal('fetch', fetch);
+  vi.stubGlobal('samples', vi.fn(async () => {}));
+  const { registerLocalDrums } = await import('../src/samples.js');
+  await expect(registerLocalDrums()).rejects.toThrow('500');
+  await Promise.all([registerLocalDrums(), registerLocalDrums()]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

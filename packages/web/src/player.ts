@@ -5,7 +5,7 @@
  */
 import { el, toast, setStatus } from './dom.js';
 import { state, type Current } from './state.js';
-import { ed, editorEl, audioContext, preloadLocalDrums, warmSounds, type Pattern } from './repl.js';
+import { ed, editorEl, audioContext, deadline, registerLocalDrums, preloadLocalDrums, warmSounds, type Pattern } from './repl.js';
 import { updatePosition } from './timeline.js';
 
 /** Bars whose sounds are loaded before playback starts; the rest of the song loads while it plays. */
@@ -20,6 +20,7 @@ export function setStarted(v: boolean) {
 }
 /** New code is being swapped in while playing (see `refresh`): the scheduler's pause and restart are not the user's. */
 let swapping = false;
+let operation = 0;
 
 /**
  * A hidden page (another tab, a covered window) has its timers slowed, to about one a second in some browsers.
@@ -75,80 +76,101 @@ async function evaluateEditor(): Promise<Pattern | undefined> {
   return pattern ?? e.repl.state.pattern;
 }
 
-/** Load the sounds of the song from `bar` on, a few bars at a time, until it ends or another song opens. */
-async function warmRest(cur: Current, pattern: Pattern | undefined, bar: number) {
+async function warmRest(cur: Current, pattern: Pattern | undefined, bar: number, version: number) {
   const cps = cur.tl.cpm / 60;
-  for (let from = bar; from < cur.tl.bars && state.current === cur; from += WARM_BARS) {
-    await new Promise((resolve) => setTimeout(resolve, 0)); // let the scheduler and the page run between chunks
-    await warmSounds(pattern, from, Math.min(cur.tl.bars, from + WARM_BARS), cps).catch(() => {});
+  for (let from = bar; from < cur.tl.bars; from += WARM_BARS) {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (operation !== version || !state.started) return;
+    try { await warmSounds(pattern, from, Math.min(cur.tl.bars, from + WARM_BARS), cps); }
+    catch {
+      if (operation === version) toast('Some sounds failed to load. Pause and play to retry.', 'error');
+      return;
+    }
   }
 }
 
-export async function play(fromBar?: number) {
-  const e = ed();
-  const cur = state.current;
-  if (!e || !cur || el.play.disabled || el.play.getAttribute('aria-busy') === 'true') return;
-  // aria-busy rather than disabled: a disabled button drops keyboard focus to <body>.
-  el.play.setAttribute('aria-busy', 'true');
-  // Every await is a chance for another song to open; its code must not start under the new title.
-  const stale = () => state.current !== cur;
-  try {
-    const ctx = audioContext();
-    if (ctx?.state === 'suspended') await ctx.resume();
-    keepTime(ctx);
-    if (stale()) return;
-    if (cur.song.meta.drumKit === 'acoustic') await preloadLocalDrums();
-    if (stale()) return;
-    const pattern = await evaluateEditor();
-    if (stale()) return;
-    const bar = Math.max(0, Math.min(cur.tl.bars - 1, Math.floor(fromBar ?? state.pausedBar)));
-    setStatus('Loading sounds…');
-    await warmSounds(pattern, bar, Math.min(cur.tl.bars, bar + WARM_BARS), cur.tl.cpm / 60).finally(() => setStatus(''));
-    if (stale()) return;
-    await e.repl.start();
-    if (bar > 0) jump(bar); else updatePosition(0, true);
-    setStarted(true);
-    void warmRest(cur, pattern, bar + WARM_BARS);
-  } catch (err) {
-    if (!stale()) toast(`Could not play: ${(err as Error).message}`, 'error');
-  } finally { el.play.removeAttribute('aria-busy'); }
+export function play(fromBar?: number) {
+  if (el.play.getAttribute('aria-busy') !== 'true') return start(fromBar, false);
 }
 
-/**
- * New code while playing (an option changed): carry on from `bar` of the new code. The scheduler pauses
- * while the code evaluates and the sounds it adds load (a long program blocks the page for a moment, and a
- * running scheduler would skip notes meanwhile), then starts again at `bar`.
- */
-export async function refresh(bar: number) {
+export function refresh(bar: number) {
+  if (state.started) return start(bar, true);
+}
+
+/** Initial playback and live changes share a single cursor and operation version.
+ * A seek during warm-up updates the cursor. A later start or stop supersedes the job. */
+async function start(fromBar: number | undefined, replacing: boolean) {
   const e = ed(), cur = state.current;
-  if (!e || !cur || !state.started) return;
+  if (!e || !cur || el.play.disabled) return;
+  const version = ++operation;
+  const stale = () => version !== operation || cur !== state.current;
   swapping = true;
+  state.pendingSeek = null;
+  if (fromBar !== undefined) state.pausedBar = Math.max(0, Math.min(cur.tl.bars - 1, Math.floor(fromBar)));
+  el.play.setAttribute('aria-busy', 'true');
   try {
-    e.repl.scheduler.pause();
-    const pattern = await evaluateEditor();
-    if (state.current !== cur || !state.started) return;
-    await warmSounds(pattern, bar, Math.min(cur.tl.bars, bar + WARM_BARS), cur.tl.cpm / 60).catch(() => {});
-    if (state.current !== cur || !state.started) return;
+    if (replacing) e.repl.scheduler.stop();
+    const ctx = audioContext();
+    if (ctx?.state === 'suspended') await ctx.resume();
+    if (stale()) return;
+    keepTime(ctx);
+    setStatus('Loading sounds…');
+    if (cur.song.meta.drumKit === 'acoustic') {
+      try {
+        await deadline(registerLocalDrums(), 8000);
+        if (stale()) return;
+        await deadline(preloadLocalDrums(), 8000);
+      } catch {
+        if (!stale()) toast('Acoustic kit unavailable. Playing with available sounds.', 'error');
+      }
+    }
+    if (stale()) return;
+    let pattern: Pattern | undefined, bar: number, code: string;
+    do {
+      code = e.code;
+      pattern = await evaluateEditor();
+      if (stale()) return;
+      bar = state.pausedBar;
+      try { await warmSounds(pattern, bar, Math.min(cur.tl.bars, bar + WARM_BARS), cur.tl.cpm / 60); }
+      catch { if (!stale()) toast('Some sounds failed to load. Pause and play to retry.', 'error'); }
+      if (stale()) return;
+    } while (e.code !== code || bar !== state.pausedBar);
+    // The scheduler plans the first tick immediately when it starts.
+    e.repl.scheduler.lastEnd = bar;
     await e.repl.start();
-    jump(bar);
-    void warmRest(cur, pattern, bar + WARM_BARS);
+    if (stale()) return;
+    setStarted(true);
+    if (state.pausedBar !== bar) jump(state.pausedBar);
+    else updatePosition(bar, true);
+    void warmRest(cur, pattern, bar + WARM_BARS, version);
   } catch (err) {
-    swapping = false;
-    await stop();
-    toast(`Could not play: ${(err as Error).message}`, 'error');
-  } finally { swapping = false; }
+    if (!stale()) {
+      void stop();
+      toast(`Could not play: ${(err as Error).message}`, 'error');
+    }
+  } finally {
+    if (!stale()) {
+      swapping = false;
+      el.play.removeAttribute('aria-busy');
+      setStatus('');
+    }
+  }
 }
 
 /** Hard stop: halt the scheduler and suspend the AudioContext so ringing notes are cut instantly. */
 export async function stop(reset = false) {
+  const version = ++operation;
+  swapping = false;
+  el.play.removeAttribute('aria-busy');
+  setStatus('');
   const e = ed();
-  if (!e) return;
   state.pausedBar = reset ? 0 : Math.floor(currentBar());
-  e.repl.scheduler.stop();
+  e?.repl.scheduler.stop();
   setStarted(false);
   state.pendingSeek = null;
+  if (!e) return;
   try { await audioContext()?.suspend(); } catch { /* not created yet */ }
-  if (state.current) updatePosition(state.pausedBar, true);
+  if (version === operation && state.current) updatePosition(state.pausedBar, true);
 }
 
 /** Move the scheduler's query cursor so the next tick starts at `bar`. */
@@ -166,14 +188,14 @@ export function seek(bar: number) {
   const cur = state.current;
   if (!cur) return;
   bar = Math.max(0, Math.min(cur.tl.bars - 1, Math.floor(bar)));
-  if (state.started) jump(bar);
+  if (state.started && !swapping) jump(bar);
   else { state.pausedBar = bar; updatePosition(bar, true); }
 }
 
 export const toggle = () => (state.started ? stop() : play());
 export function rewind() {
   if (!state.current) return;
-  if (state.started) jump(0); else { state.pausedBar = 0; updatePosition(0, true); }
+  seek(0);
 }
 el.play.addEventListener('click', toggle);
 el.rewind.addEventListener('click', rewind);

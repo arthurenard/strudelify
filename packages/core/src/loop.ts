@@ -11,7 +11,8 @@
  * - a crash cymbal on its first downbeat (a phrase starts there), and not sitting in the intro or the
  *   outro; very dense passages make long code and score a little lower.
  */
-import type { Song, SongMeta, Track, NoteEvent } from './types.js';
+import { audible, audibleTrack } from './audible.js';
+import type { Song, SongMeta, Track, NoteEvent, Section } from './types.js';
 import { barLength, barStart, cyclesPerMinute, detectSectionsFromMidi } from './midi.js';
 import { fitGrid } from './grid.js';
 import { barRange, EARLY_BEATS, type CompileOptions } from './strudel.js';
@@ -19,7 +20,7 @@ import { partLevels, shiftNote } from './arrangement.js';
 
 export interface LoopSelection { song: Song; firstBar: number; bars: number; repeats: number; omittedTracks: number }
 
-/** A loop of eight bars lasting less than this (seconds) takes sixteen; one lasting more than `LONGEST_SECONDS`, four. */
+/** A short loop doubles until it reaches this duration in seconds; one lasting more than `LONGEST_SECONDS`, four. */
 export const SHORTEST_SECONDS = 12;
 export const LONGEST_SECONDS = 40;
 /** Two windows this alike (mean bar similarity, 0-1) are the same passage played again. */
@@ -31,16 +32,18 @@ const MAX_DRUMS = 6;
 const GRID_SHARE = 0.95;
 const GRID_TOLERANCE = 0.035;
 
-/** Bars in a loop: a phrase of eight, or sixteen / four when eight bars would be too short / too long to hear as a loop. */
+/** Bars in a loop: a phrase of eight, doubled / halved when eight bars would be too short / too long to hear as a loop. */
 export function loopLength(meta: SongMeta, totalBars: number): number {
   const eight = 8 * 60 / cyclesPerMinute(meta);
-  const bars = eight < SHORTEST_SECONDS ? 16 : eight > LONGEST_SECONDS ? 4 : 8;
+  let bars = eight > LONGEST_SECONDS ? 4 : 8;
+  while (bars < totalBars && bars * eight / 8 < SHORTEST_SECONDS) bars *= 2;
   return Math.max(1, Math.min(bars, totalBars));
 }
 
 export function selectLoop(source: Song, opts: CompileOptions = {}): LoopSelection {
   const originalMeter = `${source.meta.beatsPerBar}/${source.meta.beatUnit}`;
-  const regrouped = barLength(source.meta) > 16 || source.meta.beatsPerBar > 32;
+  const originalLength = barLength(source.meta);
+  const regrouped = originalLength < 1 || originalLength > 16 || source.meta.beatsPerBar > 32;
   // Extreme source metres can turn two bars into minutes of music. Keep elapsed quarter-note
   // positions, but use an explicitly disclosed four-beat editing grid for these sketches.
   if (regrouped && source.tracks.length) source = { ...source, meta: { ...source.meta, beatsPerBar: 4, beatUnit: 4, barOffset: 0 } };
@@ -48,7 +51,8 @@ export function selectLoop(source: Song, opts: CompileOptions = {}): LoopSelecti
   const range = barRange(source, Number.MAX_SAFE_INTEGER);
   if (!range || !source.tracks.length) return { song: source, firstBar: 0, bars: 0, repeats: 0, omittedTracks: 0 };
   const length = barLength(source.meta), origin = barStart(source.meta, range.firstBar);
-  const tracks = source.tracks.filter(t => !t.vocal && (opts.melody !== false || t.role !== 'melody'));
+  const tracks = source.tracks.filter(t => audibleTrack(t) && (opts.melody !== false || t.role !== 'melody'))
+    .map(t => ({ ...t, notes: t.notes.filter(n => audible(t, n)) }));
   if (!tracks.length) return { song: source, firstBar: range.firstBar, bars: range.totalBars, repeats: 0, omittedTracks: 0 };
 
   const bars = loopLength(source.meta, range.totalBars);
@@ -98,7 +102,7 @@ export function selectLoop(source: Song, opts: CompileOptions = {}): LoopSelecti
   const omittedTracks = excerpt.length - selected.length;
   const omittedDrums = drumWeights.size - drumVoices.length;
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  const song: Song = { meta: { ...source.meta, barOffset: 0, grid, loopBars: bars, loopFrom: best.first, remarks: [
+  const song: Song = { meta: { ...source.meta, barOffset: 0, grid, loopBars: bars, loopFrom: best.first * length / originalLength, loopScale: length / originalLength, remarks: [
     `Main loop: bars ${best.first + 1}–${best.first + bars} of the song${best.repeats > 1 ? `, a passage it plays ${best.repeats} times` : ''}. An excerpt, not the full song.`,
     ...(source.meta.remarks ?? []).filter(r => r.startsWith('Transcription provider:')),
     ...(regrouped ? [`Source metre ${originalMeter} regrouped on a 4/4 editing grid for this short excerpt.`] : []),
@@ -108,20 +112,44 @@ export function selectLoop(source: Song, opts: CompileOptions = {}): LoopSelecti
     ...(omittedDrums ? [`${plural(omittedDrums, 'rarer percussion sound')} left out of the loop.`] : []),
   ] }, tracks: kept, sections: [] };
   song.sections = detectSectionsFromMidi(song);
-  return { song, firstBar: range.firstBar + best.first, bars, repeats: best.repeats, omittedTracks };
+  return { song, firstBar: (range.firstBar + best.first) * length / originalLength, bars, repeats: best.repeats, omittedTracks };
 }
 
-/** A chord chart's loop: its chorus (or first section of four bars or more), up to a loop's length. */
+/**
+ * Prefer an actual chorus with pitched chords. Extend short phrases into the next section,
+ * backing up at the end of the chart. Use the timeline's beat counts even for mixed metres.
+ */
 function chartLoop(source: Song): LoopSelection {
-  const chorus = source.sections.find(s => /chorus|refrain/i.test(s.label));
-  const section = chorus ?? source.sections.find(s => s.bars >= 4) ?? source.sections[0];
-  const firstBar = source.sections.slice(0, source.sections.indexOf(section)).reduce((n, s) => n + s.bars, 0);
-  const bars = loopLength(source.meta, section.bars);
-  let remaining = bars * source.meta.beatsPerBar;
-  const chords = section.chords.flatMap(c => {
-    if (remaining <= 0) return [];
-    const beats = Math.min(remaining, c.beats); remaining -= beats; return [{ ...c, beats }];
+  const beats = source.meta.beatsPerBar;
+  let total = 0;
+  const sections = source.sections.map(section => {
+    const first = total;
+    const duration = section.chords.reduce((n, c) => n + c.beats, 0);
+    const bars = Math.ceil(duration / beats - 1e-9);
+    total += bars;
+    return { section, first, bars, duration };
   });
+  const phrases = sections.filter(s => s.section.chords.some(c => c.symbol && c.beats > 0));
+  const chosen = phrases.find(s => /^(chorus|refrain)$/i.test(s.section.label))
+    ?? phrases.find(s => s.bars >= 4) ?? phrases[0] ?? sections[0];
+  const { section, first } = chosen;
+  const minimum = Math.ceil(SHORTEST_SECONDS * cyclesPerMinute(source.meta) / 60);
+  const bars = Math.min(loopLength(source.meta, total), Math.max(minimum, chosen.bars));
+  let rest = 0;
+  for (const c of section.chords) { if (c.symbol) break; rest += c.beats; }
+  const firstBar = Math.max(0, Math.min(total - bars, first + Math.max(0, Math.floor(rest / beats) - bars + 1)));
+  const start = firstBar * beats, end = start + bars * beats;
+  const chords: Section['chords'] = [];
+  for (const part of sections) {
+    let pos = part.first * beats;
+    const padding = part.bars * beats - part.duration;
+    const events = padding > 1e-9 ? [...part.section.chords, { symbol: null, beats: padding }] : part.section.chords;
+    for (const c of events) {
+      const overlap = Math.min(end, pos + c.beats) - Math.max(start, pos);
+      if (overlap > 1e-9) chords.push({ ...c, beats: overlap });
+      pos += c.beats;
+    }
+  }
   const song = { ...source, meta: { ...source.meta, loopBars: bars, loopFrom: firstBar, remarks: [`Main loop: generated accompaniment from ${section.label}, source bars ${firstBar + 1}–${firstBar + bars}. This is a chord-chart excerpt.`] }, sections: [{ ...section, bars, chords }] };
   return { song, firstBar, bars, repeats: 1, omittedTracks: 0 };
 }
@@ -146,9 +174,22 @@ const groupOf = (t: Track): Group => (t.role === 'bass' || t.role === 'drums' ||
 /** Crash, china and splash cymbals: one on a downbeat usually starts a phrase. */
 const CRASHES = new Set([49, 52, 55, 57]);
 
+// Twelve pitch classes (or six drum classes), both over the whole bar and per sixteenth.
+// The active bins and squared norm are reused across all comparisons of this bar.
+class Fingerprint {
+  readonly bins = new Uint32Array(12 * 17);
+  readonly active: number[] = [];
+  norm2 = 0;
+  add(key: number) {
+    const count = this.bins[key]++;
+    if (!count) this.active.push(key);
+    this.norm2 += 2 * count + 1;
+  }
+}
+
 interface Bar {
   /** Per group: which pitch classes sound (drums: which sounds) and on which sixteenth, counted; absent when the group rests. */
-  vectors: Partial<Record<Group, Map<string, number>>>;
+  vectors: Partial<Record<Group, Fingerprint>>;
   notes: number;
   crash: boolean;
 }
@@ -166,9 +207,10 @@ function fingerprints(tracks: Track[], total: number, origin: number, length: nu
       if (b < 0 || b >= total) continue;
       const bar = bars[b];
       const pos = Math.min(15, Math.floor((at - b) * 16));
-      const what = g === 'drums' ? `d${drumClass(n.pitch)}` : `p${n.pitch % 12}`;
-      const v = bar.vectors[g] ?? (bar.vectors[g] = new Map());
-      for (const key of [what, `${what}@${pos}`]) v.set(key, (v.get(key) ?? 0) + 1);
+      const what = g === 'drums' ? drumClass(n.pitch) : n.pitch % 12;
+      const v = bar.vectors[g] ?? (bar.vectors[g] = new Fingerprint());
+      v.add(what);
+      v.add(12 + what * 16 + pos);
       bar.notes++;
       groups.add(g);
       if (g === 'drums' && CRASHES.has(n.pitch) && at - b < 0.25) bar.crash = true;
@@ -185,13 +227,13 @@ function drumClass(pitch: number): number {
   if (pitch >= 41 && pitch <= 50) return 4;
   return 5;
 }
-function cosine(a: Map<string, number> | undefined, b: Map<string, number> | undefined): number {
+function cosine(a: Fingerprint | undefined, b: Fingerprint | undefined): number {
   if (!a && !b) return 1;
   if (!a || !b) return 0;
-  let dot = 0, na = 0, nb = 0;
-  for (const [k, x] of a) { na += x * x; dot += x * (b.get(k) ?? 0); }
-  for (const x of b.values()) nb += x * x;
-  return dot / Math.sqrt(na * nb);
+  let dot = 0;
+  const keys = a.active.length < b.active.length ? a.active : b.active;
+  for (let i = 0; i < keys.length; i++) dot += a.bins[keys[i]] * b.bins[keys[i]];
+  return dot / Math.sqrt(a.norm2 * b.norm2);
 }
 /** How alike two bars sound (0-1): the mean over the band's sections of how alike each plays. */
 function barSimilarity(a: Bar, b: Bar, groups: Set<Group>): number {
@@ -207,32 +249,26 @@ function barSimilarity(a: Bar, b: Bar, groups: Set<Group>): number {
 function chooseWindow(p: Prints, bars: number): { first: number; repeats: number } {
   const total = p.bars.length, starts = total - bars + 1;
   if (starts <= 1) return { first: 0, repeats: 1 };
-  // Bar-to-bar similarity summed along each diagonal, so any two windows compare in constant time.
-  const memo = new Map<number, Float64Array>();
-  const diagonal = (d: number) => {
-    let row = memo.get(d);
-    if (!row) {
-      row = new Float64Array(total - d + 1);
-      for (let a = 0; a + d < total; a++) row[a + 1] = row[a] + barSimilarity(p.bars[a], p.bars[a + d], p.groups);
-      memo.set(d, row);
+  // One diagonal at a time. For a fixed start, later matches arrive left-to-right and
+  // earlier ones right-to-left. Greedy packing from either end is optimal for equal lengths.
+  const row = new Float64Array(total + 1), seams = new Float64Array(starts);
+  const before = new Int32Array(starts).fill(total), after = new Int32Array(starts).fill(-bars);
+  const counts = new Int32Array(starts).fill(1);
+  for (let d = bars; d < starts; d++) {
+    for (let a = 0; a + d < total; a++) row[a + 1] = row[a] + barSimilarity(p.bars[a], p.bars[a + d], p.groups);
+    for (let a = 0, b = d; b < starts; a++, b++) {
+      const score = (row[a + bars] - row[a]) / bars;
+      if (d === bars) { seams[a] = Math.max(seams[a], score); seams[b] = score; }
+      if (score < REPEAT_SIMILARITY) continue;
+      if (b - after[a] >= bars) { counts[a]++; after[a] = b; }
+      if (before[b] - a >= bars) { counts[b]++; before[b] = a; }
     }
-    return row;
-  };
-  const alike = (a: number, b: number) => {
-    const x = Math.min(a, b), row = diagonal(Math.abs(a - b));
-    return (row[x + bars] - row[x]) / bars;
-  };
+  }
   const band = GROUPS.filter(g => p.groups.has(g));
   const meanNotes = p.bars.reduce((n, b) => n + b.notes, 0) / total;
   let best = { first: 0, repeats: 1, score: -Infinity };
   for (let a = 0; a < starts; a++) {
-    // How often the song plays this passage (itself included), counting windows that do not overlap.
-    let repeats = 1;
-    for (let b = 0, last = -Infinity; b < starts; b++) {
-      if (Math.abs(b - a) < bars || b - last < bars) continue;
-      if (alike(a, b) >= REPEAT_SIMILARITY) { repeats++; last = b; }
-    }
-    const seam = Math.max(a + 2 * bars <= total ? alike(a, a + bars) : 0, a >= bars ? alike(a, a - bars) : 0);
+    const repeats = counts[a], seam = seams[a];
     let playing = 0, notes = 0;
     for (let b = a; b < a + bars; b++) {
       playing += band.filter(g => p.bars[b].vectors[g]).length / band.length;

@@ -66,13 +66,13 @@ program
   .option('--open', 'open the song in strudel.cc')
   .option('--no-melody', 'also leave out instrumental lead melodies (vocals are always removed)')
   // Defaults come from core so the CLI, the web app and `compile()` agree.
-  .option('--max-bars <n>', 'cap on bars rendered (counted in 4/4 bars)', positiveInt, DEFAULT_MAX_BARS)
-  .option('--max-tracks <n>', 'cap on pitched tracks rendered', positiveInt, DEFAULT_MAX_TRACKS)
-  .option('--full-song', 'render the full-song form (respects --max-bars) instead of a main loop')
+  .option('--max-bars <n>', 'MIDI full-song/source length in 4/4 bars, ignored for loops and charts', positiveInt, DEFAULT_MAX_BARS)
+  .option('--max-tracks <n>', 'pitched MIDI track cap (up to 4 in loops, ignored for charts)', positiveInt, DEFAULT_MAX_TRACKS)
+  .option('--full-song', 'render the arrangement with the bar and track caps')
   .option('--source-detail', 'emit unrounded MIDI events instead of reusable live-coding riffs')
   .option('--json', 'dump the analysed song model instead of code')
   .description('compile a song to Strudel code')
-  .action(async (query: string[], o: { out?: string; url?: boolean; open?: boolean; melody: boolean; maxBars: number; maxTracks: number; json?: boolean; sourceDetail?: boolean; fullSong?: boolean }) => {
+  .action(async (query: string[], o: { out?: string; url?: boolean; open?: boolean; melody: boolean; maxBars: number; maxTracks: number; json?: boolean; sourceDetail?: boolean; fullSong?: boolean }, command: Command) => {
     const { entries, index, read } = openIndex(program.opts().db);
     const q = query.join(' ');
     let entry = entries.find((e) => e.id === q);
@@ -104,7 +104,13 @@ program
       return true;
     };
     if (o.json) { if (!write(JSON.stringify(song, null, 2))) console.log(JSON.stringify(song, null, 2)); return; }
-    const opts: CompileOptions = { form: o.fullSong || o.sourceDetail ? 'song' : 'loop', timing: o.sourceDetail ? 'source' : 'patterns', melody: o.melody, maxBars: o.maxBars, maxTracks: o.maxTracks };
+    const loop = !o.fullSong && !o.sourceDetail;
+    const chart = !song.tracks.length;
+    if ((loop || chart) && command.getOptionValueSource('maxBars') === 'cli')
+      console.error(`warning: --max-bars is ignored for ${chart ? 'chord charts' : 'Main loop'}.`);
+    if (chart && command.getOptionValueSource('maxTracks') === 'cli')
+      console.error('warning: --max-tracks is ignored for chord charts.');
+    const opts: CompileOptions = { form: o.fullSong || o.sourceDetail ? 'song' : 'loop', timing: o.sourceDetail ? 'source' : 'patterns', melody: o.melody, maxBars: loop ? Number.MAX_SAFE_INTEGER : o.maxBars, maxTracks: o.maxTracks };
     const code = compile(song, opts);
     console.error(`# ${describe(entry)}`);
     if (!write(code) && !o.url && !o.open) console.log(code);

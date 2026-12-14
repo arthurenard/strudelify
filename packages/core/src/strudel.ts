@@ -6,6 +6,7 @@
  * shorter, quantised notation with the historical mixing heuristics. Chord-only material remains
  * explicitly generated accompaniment.
  */
+import { audibleTrack } from './audible.js';
 import { selectLoop } from './loop.js';
 import { prepareArrangement } from './arrangement.js';
 import { compilePatterns } from './patterns.js';
@@ -327,7 +328,7 @@ function tempo(meta: SongMeta): string {
  * Whether a song has an instrumental part besides its lead: what still plays with the lead off (`melody: false`).
  * The website leaves the lead off by default, except for a song that is its lead alone (a solo piano score).
  */
-export const hasBacking = (song: Song): boolean => song.tracks.some((t) => !t.vocal && t.role !== 'melody' && t.notes.length > 0);
+export const hasBacking = (song: Song): boolean => song.tracks.some((t) => t.role !== 'melody' && audibleTrack(t));
 
 function compilePrepared(song: Song, opts: CompileOptions): string {
   const melody = opts.melody ?? true;
@@ -877,6 +878,7 @@ export interface Timeline {
   bars: number;
   /** The song bar (the Full arrangement's numbering, 0 first) that this timeline's first bar is: a Main loop's place in the song, 0 otherwise. */
   from: number;
+  scale?: number;
   /** Bars per minute, i.e. Strudel cycles per minute. */
   cpm: number;
   secondsPerBar: number;
@@ -901,7 +903,7 @@ function timelineOf(song: Song, opts: CompileOptions): Timeline {
     const firstBar = range?.firstBar ?? 0;
     const perBar = chordsPerBar(song.sections, bpb);
     const chords = Array.from({ length: bars }, (_, i) => perBar[firstBar + i] ?? null);
-    return { bars, from: song.meta.loopFrom ?? 0, cpm, secondsPerBar, chords, sections: [] };
+    return { bars, from: song.meta.loopFrom ?? 0, scale: song.meta.loopScale, cpm, secondsPerBar, chords, sections: [] };
   }
   const chords: (string | null)[] = [];
   const sections: TimelineSection[] = [];

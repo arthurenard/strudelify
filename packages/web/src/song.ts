@@ -1,7 +1,9 @@
 /**
  * Opening a song: skeleton, fetch + parse, compile, hero (art, tint, chips), options, recompile on change.
  */
-import { loadSong, render, barRange, gmLabel, chordSummary, normaliseText, hasBacking, type IndexEntry, type Song, type CompileOptions, type Timeline } from '@strudelify/core';
+import { workerClient } from './worker-client.js';
+import type { SongInfo } from './arrange.js';
+import { gmLabel, chordSummary, normaliseText, type IndexEntry, type Song, type CompileOptions, type Timeline } from '@strudelify/core';
 import { lookupArt } from './art.js';
 import { el, setStatus, showBanner, hideBanner, toast, prefersReducedMotion } from './dom.js';
 import { state } from './state.js';
@@ -9,11 +11,11 @@ import { saveRow } from './store.js';
 import { loadRepl } from './repl.js';
 import { stop, refresh, currentBar } from './player.js';
 import { renderTimeline, updatePosition, clearTimeline } from './timeline.js';
-import { showCode, clearCode, hasEdits, editorCode, restoreEdits } from './code.js';
+import { showCode, clearCode, draftFor, saveDraft, discardDraft, type Settings } from './code.js';
 import { closeSearch, rememberRecent } from './search.js';
 import {
   esc, fmt, songTint, initial, displayArtist, keyName, prefersFlats, structureSections, structureChords,
-  albumLine, titleSize, barCapOptions, dominantHsl, respellChordLine, respellKeyLine, replaceChordLine, midiKey, chartShift, shiftTonic,
+  albumLine, titleSize, barCapOptions, dominantHsl, respellChordLine, respellKeyLine, replaceChordLine,
   partList, deriveForm, leadName, pageTitle, ALL_BARS, songPath, artistPath, artistSlug,
 } from './ui.js';
 import { artistSongCard, moreByArtist } from './landing.js';
@@ -45,15 +47,16 @@ function fillBarCaps(totalBars: number, meta: Song['meta']) {
   el.maxBars.value = String(opts[opts.length - 1].value);
 }
 function options(): CompileOptions {
-  return { form: el.codeStyle.value === 'loop' ? 'loop' : 'song', timing: el.codeStyle.value === 'source' ? 'source' : 'patterns', melody: el.melody.checked, maxTracks: Number.MAX_SAFE_INTEGER, maxBars: Number(el.maxBars.value) || ALL_BARS };
+  return { form: el.codeStyle.value === 'loop' ? 'loop' : 'song', timing: el.codeStyle.value === 'source' ? 'source' : 'patterns', melody: el.melody.checked, maxTracks: Number.MAX_SAFE_INTEGER, maxBars: el.codeStyle.value === 'loop' ? ALL_BARS : Number(el.maxBars.value) || ALL_BARS };
 }
 /** Stands in until the first compile fills the song's timeline in. */
 const NO_TIMELINE: Timeline = { bars: 0, from: 0, cpm: 0, secondsPerBar: 0, chords: [], sections: [] };
 
 /** Instrumental leads can be toggled; detected vocals are always omitted. Charts have no MIDI options. */
-function applyOptionVisibility(song: Song) {
+function applyOptionVisibility(song: SongInfo) {
+  el.codeStyle.value = 'patterns';
   // Each song opens without its lead (the backing to play along with), unless the lead is all it has.
-  el.melody.checked = !hasBacking(song);
+  el.melody.checked = !song.backing;
   const melodyTracks = song.tracks.filter((t) => t.role === 'melody' && !t.vocal);
   const hasMelody = melodyTracks.length > 0;
   const hasTracks = song.tracks.length > 0;
@@ -65,7 +68,7 @@ function applyOptionVisibility(song: Song) {
     el.melodyLabel.textContent = `Lead ${lead}`;
     el.optMelody.title = `The instrumental lead line uses ${gmLabel(melodyTracks[0].program)}. It keeps its own instrument; off for the backing alone.`;
   }
-  if (hasTracks) fillBarCaps(barRange(song)?.totalBars ?? 0, song.meta);
+  if (hasTracks) fillBarCaps(song.totalBars ?? 0, song.meta);
   // Explain when vocal parts have been excluded.
   el.optNote.hidden = !song.tracks.some(t => t.vocal);
   el.optNoteText.textContent = 'Vocals removed';
@@ -81,7 +84,7 @@ const SOURCE_CHIPS: Record<string, { label: string; title: string; chartOnly?: s
 };
 
 // ---------- hero ----------
-function renderChips(entry: IndexEntry, song: Song, code: string, key: { tonic?: string; mode?: 'major' | 'minor' }, keyTitle: string) {
+function renderChips(entry: IndexEntry, song: SongInfo, code: string, key: { tonic?: string; mode?: 'major' | 'minor' }, keyTitle: string) {
   const m = song.meta;
   const chips: string[] = [];
   if (key.tonic) chips.push(`<span class="chip"${keyTitle ? ` title="${esc(keyTitle)}"` : ''}><span class="k">Key</span>${esc(keyName(key.tonic, key.mode ?? 'major'))}</span>`);
@@ -129,19 +132,38 @@ function applyTint(tint: string) {
   el.song.classList.add('tinted');
 }
 function showTile() {
+  el.art.hidden = true;
   clearTimeout(tileTimer);
   el.song.classList.remove('art-pending');
   el.artFallback.hidden = false;
 }
 
+function linkArtist(name: string) {
+  const link = document.createElement('a');
+  link.href = artistPath(name);
+  link.textContent = name;
+  el.artist.replaceChildren(link);
+}
+export function syncArtist() {
+  const entry = activeEntry;
+  if (!entry) return;
+  const artist = displayArtist(entry.artist);
+  linkArtist(artist);
+  renderMore(entry, artist);
+  document.title = pageTitle(entry.title, artist);
+}
 function showSkeleton(entry: IndexEntry) {
+  el.art.onload = el.art.onerror = null;
+  el.play.disabled = true;
+  el.song.classList.remove('load-failed');
+  draftNotice.hidden = true;
+  if (document.getElementById('song-entry')?.dataset.id !== entry.id) document.getElementById('code-static')?.remove();
   showSection('song');
   hideBanner();
   el.song.classList.add('loading');
   const tint = cachedTint(entry.id);
   if (tint) applyTint(tint); else el.song.classList.remove('tinted');
   setTitle(entry.title);
-  el.artist.textContent = displayArtist(entry.artist);
   el.album.textContent = entry.year ? String(entry.year) : '';
   el.optNote.hidden = true;
   // Only MIDI songs get options, so only they get the placeholder row (a chord chart has no row to wait for).
@@ -193,7 +215,7 @@ async function tintFor(entry: { title: string; artist: string }, art: string | u
 const hasCover = (info: { art?: string; kind?: string }) => !!info.art && info.kind !== 'placeholder';
 
 /** The song whose page is showing: the one being opened, and still it once it has loaded. */
-const showing = (entry: IndexEntry) => state.loadingId === entry.id;
+const showing = (entry: IndexEntry) => activeEntry === entry;
 
 /** The hero's cover, drawn as soon as it is found, while the song and the editor are still loading. */
 async function renderArt(entry: IndexEntry) {
@@ -209,17 +231,20 @@ async function renderArt(entry: IndexEntry) {
     return;
   }
   el.art.alt = `${entry.title} cover art`;
+  const loaded = () => {
+    if (!showing(entry)) return;
+    clearTimeout(tileTimer);
+    el.song.classList.remove('art-pending');
+    el.art.hidden = false;
+    el.artFallback.hidden = true;
+  };
+  el.art.onload = loaded;
+  el.art.onerror = () => { if (showing(entry)) showTile(); };
   if (el.art.dataset.song !== entry.id || el.art.getAttribute('src') !== info.art) {
-    el.art.onload = () => {
-      if (!showing(entry)) return;
-      clearTimeout(tileTimer);
-      el.song.classList.remove('art-pending');
-      el.art.hidden = false;
-      el.artFallback.hidden = true;
-    };
-    el.art.onerror = () => { if (showing(entry)) showTile(); };
     el.art.dataset.song = entry.id;
     el.art.src = info.art!;
+  } else if (el.art.complete) {
+    if (el.art.naturalWidth) loaded(); else showTile();
   }
   const tint = await tintFor(entry, info.art);
   if (!showing(entry)) return;
@@ -261,21 +286,49 @@ function renderMore(entry: IndexEntry, artist: string) {
 }
 
 // ---------- open ----------
+const draftNotice = document.getElementById('draft')!;
+let activeEntry: IndexEntry | undefined;
+let request = 0, generation = 0;
+let audioReady = false;
+function arrange(entry: IndexEntry, files: Record<string, Uint8Array>) {
+  return workerClient(() => new Worker(new URL('./arrange.worker.ts', import.meta.url), { type: 'module' }),
+    { entry, files }, () => import('./arrange.js'));
+}
+let compiler: ReturnType<typeof arrange> | undefined;
+
+export function leaveSong() {
+  request++;
+  generation++;
+  el.codeBody.removeAttribute('aria-busy');
+  saveDraft();
+  activeEntry = undefined;
+  compiler?.close();
+  compiler = undefined;
+  state.current = null;
+  state.loadingId = null;
+  clearCode();
+  hideBanner();
+  setStatus('');
+  closeSearch();
+  void stop(true);
+}
+
 /**
  * Open a song. Picking one from search or a link pushes a history entry, so Back returns to the previous
  * song or the landing page; opening from the address (boot, Back/Forward) leaves history alone.
  */
 export async function choose(entry: IndexEntry) {
   if (state.loadingId === entry.id) return;
+  leaveSong();
+  activeEntry = entry;
+  const version = request;
   state.loadingId = entry.id;
-  // The previous song is gone from the state before anything is repainted: every renderer (timeline, readout,
-  // resize observer, animation tick) reads `state.current`, so nothing can draw the old lanes under the new title.
-  state.current = null;
-  closeSearch(); // whichever way a song is opened (result, example card, link), a stale query does not linger in the box
   setStatus('Analysing…');
   showSkeleton(entry); // synchronously, before the (async) hard stop: the page shows the new song at once
-  const artist = displayArtist(entry.artist);
-  renderMore(entry, artist);
+  const artist = !state.index && document.getElementById('song-entry')?.dataset.id === entry.id
+    ? document.getElementById('song-entry')!.dataset.artist ?? displayArtist(entry.artist) : displayArtist(entry.artist);
+  linkArtist(artist);
+  if (state.index) renderMore(entry, artist);
   // The cover is drawn as soon as it is found, alongside the MIDI and editor downloads.
   void renderArt(entry);
   document.title = pageTitle(entry.title, artist);
@@ -283,29 +336,36 @@ export async function choose(entry: IndexEntry) {
   if (location.pathname !== path) history.pushState(null, '', path);
   rememberRecent(entry.id);
   window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
-  await stop(true);
-  state.pausedBar = 0;
   try {
-    const [song] = await Promise.all([loadSong(entry, readFile), loadRepl()]);
-    if (state.loadingId !== entry.id) return;
+    const editor = loadRepl().then(() => true, () => false);
+    const files = await Promise.all(Object.values(entry.files).map(async file => [file, await readFile(file)] as const));
+    if (version !== request) return;
+    compiler = arrange(entry, Object.fromEntries(files));
+    const [song, ready] = await Promise.all([compiler.ready, editor]);
+    if (version !== request) return;
+    audioReady = ready;
     state.current = { entry, song, tl: NO_TIMELINE, code: '', flats: false, chordSource: 'detected' };
+    applyOptionVisibility(song);
+    await recompile();
+    if (version !== request) return;
     el.song.classList.remove('loading');
     el.optsSkel.hidden = true;
-    applyOptionVisibility(song);
-    recompile();
     setStatus('');
     // Chosen from the search box or a card (which the song page replaced): focus moves on to Play, so Space
     // then plays, instead of being dropped on <body>.
     const focused = document.activeElement;
     if (!focused || focused === document.body || focused === el.q || !(focused as HTMLElement).offsetParent) el.play.focus({ preventScroll: true });
   } catch (e) {
-    if (state.loadingId !== entry.id) return;
+    if (version !== request) return;
+    state.current = null;
+    el.play.disabled = true;
+    el.song.classList.add('load-failed');
     // Nothing is loading any more: picking the song again (a result, a card, Back) tries again.
     state.loadingId = null;
     el.song.classList.remove('loading');
     el.optsSkel.hidden = true;
     setStatus('');
-    showBanner(`Could not load “${entry.title}”: ${(e as Error).message}`, () => { choose(entry); });
+    showBanner(`Could not load “${entry.title}”: ${(e as Error).message}`, () => { if (version === request) void choose(entry); });
     toast(`Could not load ${entry.title}`, 'error');
   }
 }
@@ -314,20 +374,46 @@ export async function choose(entry: IndexEntry) {
  * Compile with the current options and refresh code, chips, timeline and counters (re-evaluates while playing).
  * Code the user edited is regenerated too, and the banner offers the edited version back.
  */
-export function recompile() {
+function settings(): Settings {
+  return { style: el.codeStyle.value, bars: el.maxBars.value, melody: el.melody.checked };
+}
+function applySettings(value: Settings) {
+  el.codeStyle.value = value.style;
+  el.maxBars.value = value.bars;
+  el.melody.checked = value.melody;
+}
+let applied: Settings | undefined;
+export async function recompile(restore?: string) {
   const cur = state.current;
-  if (!cur) return;
-  const edits = cur.code && hasEdits() ? editorCode() : null;
-  // Where the song is now, in bars of the whole song (a Main loop sits somewhere in it), to carry on from there;
-  // a song compiled for the first time starts at its first bar.
-  const songBar = cur.tl === NO_TIMELINE ? null : cur.tl.from + (state.started ? Math.floor(currentBar()) : state.pausedBar);
+  if (!cur || !compiler) return;
+  const version = ++generation;
+  el.codeBody.setAttribute('aria-busy', 'true');
+  const selected = settings();
   const opts = options();
   el.optBars.hidden = opts.form === 'loop' || !cur.song.tracks.length;
+  let rendering;
+  try {
+    rendering = await compiler.run(opts);
+  } catch (error) {
+    if (version !== generation) return;
+    if (!cur.code) throw error;
+    if (applied) applySettings(applied);
+    el.optBars.hidden = applied?.style === 'loop' || !cur.song.tracks.length;
+    showBanner(`Could not change options. ${String(error)}`);
+    return;
+  } finally {
+    if (version === generation) el.codeBody.removeAttribute('aria-busy');
+  }
+  if (version !== generation || state.current !== cur) return;
+  saveDraft();
+  applied = selected;
+  // Where the song is now, in bars of the whole song (a Main loop sits somewhere in it), to carry on from there;
+  // a song compiled for the first time starts at its first bar.
+  const songBar = cur.tl === NO_TIMELINE ? null : cur.tl.from + (cur.tl.scale ?? 1) * (state.started ? Math.floor(currentBar()) : state.pausedBar);
   const { song } = cur;
-  const rendering = render(song, opts);
   cur.code = rendering.code;
   const playable = !cur.code.trimEnd().endsWith('\nsilence');
-  el.play.disabled = !playable;
+  el.play.disabled = !playable || !audioReady;
   hideBanner();
   if (!playable) {
     void stop();
@@ -335,52 +421,53 @@ export function recompile() {
   }
   cur.tl = rendering.timeline;
   cur.chordSource = song.tracks.length ? 'detected' : 'chart';
-  let key: { tonic?: string; mode?: 'major' | 'minor' } = { tonic: song.meta.tonic, mode: song.meta.mode };
-  let keyTitle = '';
+  const key = song.meta;
+  const keyTitle = song.chartKey?.tonic
+    ? `Playback key of the transcription. The original chart is in ${keyName(song.chartKey.tonic, song.chartKey.mode)}.` : '';
   if (opts.form !== 'loop' && song.tracks.length && song.structure?.length) {
-    // MIDI provides the notes, McGill the chart: lay the annotated sections and chords on the rendered bar grid
-    // so the lane, the readout and the code's `// chords:` line agree. When the two transcriptions are different
-    // cuts of the song the chart cannot be laid out, and the lane keeps the chords read from the notes.
-    const songBars = barRange(song)?.totalBars;
-    const chart = structureChords(song.structure, cur.tl.bars, song.meta.beatsPerBar, songBars);
-    if (chart) { cur.tl.chords = chart; cur.chordSource = 'chart'; } else cur.chordSource = 'mismatch';
-    if (!cur.tl.sections.length) cur.tl.sections = structureSections(song.structure, cur.tl.bars, songBars);
+    const chart = structureChords(song.structure, cur.tl.bars, song.meta.beatsPerBar, song.totalBars);
+    if (chart) { cur.tl.chords = chart; cur.chordSource = 'chart'; }
+    else cur.chordSource = 'mismatch';
+    if (!cur.tl.sections.length) cur.tl.sections = structureSections(song.structure, cur.tl.bars, song.totalBars);
   }
   // No annotated structure: the form read from the chords, when it is clear enough to be worth showing.
   if (!cur.tl.sections.length) cur.tl.sections = deriveForm(cur.tl.chords, cur.tl.bars);
   el.posSrc.hidden = cur.chordSource !== 'mismatch';
   if (cur.chordSource === 'mismatch') {
-    // What plays is the MIDI, so every fact shown follows the MIDI: the chords line lists the chords read from the
-    // notes (the compiler prints the chart) and the key is estimated from the notes, since the chart's key may be
-    // that of another cut of the record (In-A-Gadda-Da-Vida: the chart says D minor, the transcription is in D♭).
     const chartBars = song.structure?.reduce((n, s) => n + s.bars, 0) ?? 0;
-    const midiBars = barRange(song)?.totalBars ?? cur.tl.bars;
+    const midiBars = song.totalBars ?? cur.tl.bars;
     const why = `McGill's chord chart of this song is a different cut (${chartBars} bars against ${midiBars} in the MIDI), so it cannot be laid on these bars`;
     el.posSrc.title = `Chords read from the MIDI notes bar by bar. ${why}.`;
     cur.code = replaceChordLine(cur.code, chordSummary(song.sections), [`chords read from the MIDI notes; ${why}`]);
-    // The chart's key still says major/minor; its tonic is moved by the interval between the chart and the notes
-    // (a transcription a semitone low plays in C♯ minor, not D minor). Without a chart key the notes are asked directly.
-    const shift = chartShift(song.structure ?? [], song.sections);
-    const shifted = shiftTonic(song.meta.tonic, shift);
-    const estimated = shifted ? { tonic: shifted, mode: song.meta.mode } : midiKey(song.tracks);
-    if (estimated && (estimated.tonic !== song.meta.tonic || estimated.mode !== song.meta.mode)) {
-      key = estimated;
-      keyTitle = `Key of the MIDI notes, which play ${Math.abs(shift)} semitone${Math.abs(shift) === 1 ? '' : 's'} ${shift < 0 ? 'below' : 'above'} the chord chart (${keyName(song.meta.tonic!, song.meta.mode ?? 'major')}).`;
-    }
   }
   cur.flats = prefersFlats(key.tonic, key.mode);
   // The code the user copies spells its chords and key exactly as the readout and the lane do (comments only).
   cur.code = respellKeyLine(respellChordLine(cur.code, cur.flats), key.tonic, key.mode);
-  showCode(cur.code, cur.entry.id);
-  if (edits !== null && playable) showBanner('The code was regenerated for the new options, replacing your edits.', () => restoreEdits(edits), 'Restore my edits');
-  renderChips(cur.entry, opts.form === 'loop' ? rendering.song : song, cur.code, key, keyTitle);
+  showCode(cur.code, cur.entry.id, selected, restore);
+  draftNotice.hidden = restore !== undefined || !draftFor(cur.entry.id);
+  if (!audioReady) showBanner('Audio setup failed. You can still edit, copy and download the code.', () => {
+    if (state.current === cur) { state.loadingId = null; void choose(cur.entry); }
+  });
+  renderChips(cur.entry, { ...song, meta: rendering.meta }, cur.code, key, keyTitle);
   renderTimeline();
   el.totalTime.textContent = fmt(cur.tl.bars * cur.tl.secondsPerBar);
   el.track.setAttribute('aria-valuemax', String(Math.max(0, cur.tl.bars - 1)));
   // The same place in the song under the new options: a bar outside a Main loop falls on its bar of the loop's phrase.
   const bars = Math.max(1, cur.tl.bars);
-  const bar = songBar === null ? 0 : ((songBar - cur.tl.from) % bars + bars) % bars;
+  const bar = songBar === null ? 0 : (Math.floor((songBar - cur.tl.from) / (cur.tl.scale ?? 1)) % bars + bars) % bars;
   if (state.started) void refresh(bar);
   else { state.pausedBar = bar; updatePosition(bar, true); }
 }
-for (const input of [el.melody, el.maxBars, el.codeStyle]) input.addEventListener('change', recompile);
+for (const input of [el.melody, el.maxBars, el.codeStyle]) input.addEventListener('change', () => { void recompile(); });
+
+document.getElementById('restore')!.addEventListener('click', () => {
+  const cur = state.current;
+  const draft = cur && draftFor(cur.entry.id);
+  if (!draft) return;
+  applySettings(draft.settings);
+  void recompile(draft.code);
+});
+document.getElementById('discard')!.addEventListener('click', () => {
+  if (state.current) discardDraft(state.current.entry.id);
+  draftNotice.hidden = true;
+});

@@ -13,12 +13,24 @@ def named(text):
 # below 4), when at least ten users made it a favourite.
 MIN_RATING, MIN_RATINGS, MIN_FAVOURITES = 4.0, 3, 10
 
+def normalize(r):
+    r = dict(r)
+    r['rating'] = float(r['rating'] or 0)
+    for field in ('n_ratings', 'n_favorites'):
+        r[field] = int(r[field] or 0)
+    if not 0 <= r['rating'] <= 5 or min(r['n_ratings'], r['n_favorites']) < 0:
+        raise ValueError('Invalid rating or count')
+    return r
+
 def liked(r):
-    rating, ratings = float(r['rating'] or 0), int(r['n_ratings'] or 0)
+    rating, ratings = r['rating'], r['n_ratings']
     if ratings >= MIN_RATINGS: return rating >= MIN_RATING
-    return int(r['n_favorites'] or 0) >= MIN_FAVOURITES and (ratings == 0 or rating >= MIN_RATING)
+    return r['n_favorites'] >= MIN_FAVOURITES and (ratings == 0 or rating >= MIN_RATING)
 
 def eligible(r):
+    return qualifies(normalize(r))
+
+def qualifies(r):
     return (r['license_conflict'] == 'False' and r['is_draft'] == 'False'
         and r['has_paywall'] == 'False' and r['subset:all_valid'] == 'True'
         and r['is_best_unique_arrangement'] == 'True' and r['has_lyrics'] == 'False'
@@ -32,14 +44,16 @@ def eligible(r):
 def select(csv_path, archive_path, destination, limit):
     destination.mkdir(parents=True, exist_ok=True)
     rows = []
+    malformed = 0
     with csv_path.open(newline='', encoding='utf-8') as f:
         for r in csv.DictReader(f):
             try:
-                if eligible(r): rows.append(r)
-            except (ValueError, KeyError):
-                continue
+                r = normalize(r)
+                if qualifies(r): rows.append(r)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                malformed += 1
     # Rated scores first, best rated first; then by favourites. The first row of an artist and title wins.
-    rows.sort(key=lambda r: (int(r['n_ratings'] or 0) >= MIN_RATINGS, float(r['rating'] or 0), min(int(r['n_ratings'] or 0), 1000), int(r['n_favorites'] or 0)), reverse=True)
+    rows.sort(key=lambda r: (r['n_ratings'] >= MIN_RATINGS, r['rating'], min(r['n_ratings'], 1000), r['n_favorites']), reverse=True)
     selected = {}
     identities = set()
     for r in rows:
@@ -53,7 +67,7 @@ def select(csv_path, archive_path, destination, limit):
         if identity in identities: continue
         identities.add(identity)
         selected[r['mid'].removeprefix('./')] = dict(file=filename, title=title, artist=artist,
-            rating=float(r['rating']), ratings=int(r['n_ratings']), license=r['license_url'],
+            rating=r['rating'], ratings=r['n_ratings'], license=r['license_url'],
             scoreId=score_id)
         if len(selected) >= limit: break
     extracted = []
@@ -67,7 +81,7 @@ def select(csv_path, archive_path, destination, limit):
                 (destination / item['file']).write_bytes(stream.read())
                 extracted.append(item)
     (destination / 'manifest.json').write_text(json.dumps(extracted, ensure_ascii=False), encoding='utf-8')
-    print(json.dumps(dict(qualityCandidates=len(rows), selected=len(selected), extracted=len(extracted))))
+    print(json.dumps(dict(malformed=malformed, qualityCandidates=len(rows), selected=len(selected), extracted=len(extracted))))
 
 if __name__ == "__main__":
     select(*map(Path, sys.argv[1:4]), int(sys.argv[4]))

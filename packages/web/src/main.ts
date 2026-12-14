@@ -8,7 +8,7 @@ import { el, prefersReducedMotion } from './dom.js';
 import { state } from './state.js';
 import { getIndex, onIndex, onChoose, onPreview, focusSearch, closeSearch, entryById, searchFor } from './search.js';
 import { exampleCard, browseLabel, searchPlaceholder, pickLandingExamples, LANDING_POOL_ID, type LandingEntry, type CardEntry } from './landing.js';
-import { choose, showSection, prefetchArt } from './song.js';
+import { choose, showSection, prefetchArt, leaveSong, syncArtist } from './song.js';
 import { play, stop, seek, currentBar, rewind } from './player.js';
 import { bindTimeline } from './timeline.js';
 import { inject as injectAnalytics } from '@vercel/analytics';
@@ -22,7 +22,8 @@ setBase(import.meta.env.BASE_URL);
 injectAnalytics();
 
 bindTimeline({ seek, currentBar, toggle: () => { if (state.started) void stop(); else void play(); } });
-onChoose(choose);
+let navigation = 0;
+onChoose(entry => { navigation++; void choose(entry); });
 onPreview(prefetchArt);
 
 // ---------- keyboard ----------
@@ -127,12 +128,6 @@ for (const target of [el.q, el.ctaSearch]) target.addEventListener('pointerenter
 window.addEventListener('scroll', () => el.top.classList.toggle('scrolled', window.scrollY > 8), { passive: true });
 
 // ---------- routing ----------
-async function leaveSong() {
-  await stop(true);
-  state.current = null;
-  state.loadingId = null;
-  closeSearch();
-}
 /**
  * The song the address names: `/song/<id>/` (see `songPath`). An older link to `/#<id>` is moved to its song
  * address on the way ("#main" is the skip link's target, not a song).
@@ -146,29 +141,43 @@ function routedId(): string | null {
   return legacy;
 }
 async function route() {
+  const version = ++navigation;
   const id = routedId();
   if (!id) {
     // Another address is a page of its own (an artist's songs): the app leaves it as it is.
     if (!isHomePath(location.pathname)) return;
-    if (state.current || state.loadingId || !el.notFound.hidden) {
-      await leaveSong();
+    if (!el.song.hidden || !el.notFound.hidden) {
+      leaveSong();
       showSection('empty');
       document.title = 'Strudelify';
       if (!prefersReducedMotion()) window.scrollTo({ top: 0 });
     }
     return;
   }
+  if (id === state.loadingId) return;
+  // A pending song must not finish under another route during a slow redirect lookup.
+  if (state.loadingId && !state.current) leaveSong();
+  // A direct visit can open from its own embedded source paths while search initializes.
+  const baked = document.getElementById('song-entry');
+  if (!state.index && baked?.dataset.id === id) {
+    void choose(JSON.parse(baked.textContent!));
+    void getIndex({ quiet: true }).catch(() => {});
+    return;
+  }
   const idx = await getIndex();
+  if (version !== navigation) return;
   const entry = entryById(id) ?? await movedEntry(id);
+  if (version !== navigation) return;
   if (entry) {
     if (entry.id !== id) history.replaceState(null, '', songPath(entry.id)); // a replaced transcription's old address
     if (state.current?.entry.id !== entry.id && state.loadingId !== entry.id) choose(entry);
     return;
   }
-  await leaveSong();
   const words = idWords(id);
+  const near = tidyHits(await idx.search(words, 8), words).slice(0, 4);
+  if (version !== navigation) return;
+  leaveSong();
   el.nfId.textContent = words;
-  const near = tidyHits(idx.search(words, 8), words).slice(0, 4);
   el.nfLedeMore.hidden = !near.length;
   el.nfMatches.innerHTML = near.map(exampleCard).join('');
   showSection('notfound');
@@ -182,7 +191,11 @@ async function movedEntry(id: string) {
   return to ? entryById(to) : undefined;
 }
 window.addEventListener('popstate', () => { route().catch(() => { /* the banner shows the error */ }); });
-onIndex(() => { route().catch(() => { /* the banner shows the error */ }); });
+onIndex(() => {
+  syncArtist();
+  // The database may have just recovered from a failed initial request.
+  if (!state.loadingId && songIdFromPath(location.pathname)) void route().catch(() => {});
+});
 /** A plain click on a link to a song or to the home page moves within the app instead of reloading it. */
 document.addEventListener('click', (e) => {
   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -201,6 +214,6 @@ function whenIdle(fn: () => void, timeout = 3000) {
 // A song link needs the index now; the landing page only needs it for search, so it waits for an idle moment.
 // `/?q=text` (the site's search from a search engine or another page) opens the search with that text.
 const query = new URLSearchParams(location.search).get('q')?.trim();
-if (routedId()) getIndex().catch(() => { revealExamples(); });
+if (routedId()) route().catch(() => { revealExamples(); });
 else if (query) searchFor(query);
 else whenIdle(() => { getIndex({ quiet: true }).catch(() => { revealExamples(); /* the banner shows the error; the cards stay */ }); });

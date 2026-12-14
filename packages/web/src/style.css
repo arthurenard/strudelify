@@ -637,3 +637,8 @@ strudel-editor { display: block; }
 .artist-list a { color: var(--fg); text-decoration: none; }
 .artist-list a:hover { text-decoration: underline; }
 .artist-list .n { color: var(--muted-2); font-size: 12px; margin-left: 4px; }
+
+.lane.ruler .tick.end { inset-inline-end: 0; padding: 0 5px 0 0; border-left: 0; border-right: 1px solid var(--line-2); }
+.song.load-failed :is(.player, .code, .chips), .song.loading #draft { display: none; }
+#draft { flex-wrap: wrap; background: var(--panel); color: inherit; border-color: var(--line-2); }
+.plain-code { width: 100%; min-height: 22rem; color: inherit; background: transparent; font: 14px/1.5 monospace; }

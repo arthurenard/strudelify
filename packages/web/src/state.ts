@@ -2,7 +2,8 @@
  * The one mutable state object shared by the modules. Everything that changes at runtime lives here,
  * so a reader can see the whole app state in one place.
  */
-import type { IndexEntry, SongIndex, Song, Timeline } from '@strudelify/core';
+import type { SongInfo } from './arrange.js';
+import type { IndexEntry, SearchHit, Timeline } from '@strudelify/core';
 import { prettyChord, type ArtistGroup } from './ui.js';
 
 /**
@@ -16,7 +17,7 @@ export type ChordSource = 'chart' | 'detected' | 'mismatch';
 
 export interface Current {
   entry: IndexEntry;
-  song: Song;
+  song: SongInfo;
   tl: Timeline;
   code: string;
   /** Whether chord symbols are spelled with flats in this key. */
@@ -24,8 +25,13 @@ export interface Current {
   chordSource: ChordSource;
 }
 
+export interface BrowserIndex {
+  entries: IndexEntry[];
+  search(text: string, limit: number): Promise<SearchHit[]>;
+}
+
 export const state = {
-  index: null as SongIndex | null,
+  index: null as BrowserIndex | null,
   indexError: null as string | null,
   artistIndex: new Map<string, ArtistGroup>(),
   current: null as Current | null,

@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { isDuplicateTitle, loadSong, normaliseText, type IndexEntry } from '@strudelify/core';
+import { isDuplicateTitle, loadSong, syncPlaybackKey, normaliseText, type IndexEntry } from '@strudelify/core';
 import { transcriptionScore } from './quality.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -102,6 +102,7 @@ async function main() {
     const [played] = [...group].sort((a, b) => better(merits.get(a)!, merits.get(b)!));
     const { named, kept } = mergeGroup(group, played);
     if (kept.files.mcgill && !played.files.mcgill && played.files.midi) charts++;
+    await syncPlaybackKey(kept, async file => fs.readFileSync(path.join(DB, file)));
     replaced.set(named, kept);
     for (const d of group) if (d !== named) moved[d.id] = kept.id;
   }

@@ -1,4 +1,5 @@
 /** Clean an entire transcription for editing without cropping its form or repeating a short excerpt. */
+import { audible } from './audible.js';
 import type { Song, Track, NoteEvent } from './types.js';
 import { barLength, barStart, detectSectionsFromMidi } from './midi.js';
 import { drumName, percName } from './gm.js';
@@ -68,7 +69,7 @@ export function prepareArrangement(source: Song): Song {
     const pan = Math.round(median(t.notes.map(n => n.pan ?? t.pan ?? .5)) * 10) / 10;
     const groups = new Map<string, NoteEvent>();
     for (const n of t.notes) {
-      if (n.duration <= 0 || n.velocity <= 0 || (n.volume ?? t.volume ?? .8) <= 0) continue;
+      if (!audible(t, n)) continue;
       const start = Math.min(end - step, Math.max(0, Math.round((n.start - zero) / step) * step));
       const duration = Math.min(end - start, Math.max(step, Math.round(n.duration / step) * step));
       const key = `${start}:${n.pitch}`, previous = groups.get(key), velocity = level(n);
@@ -107,7 +108,7 @@ export function prepareArrangement(source: Song): Song {
   });
   const song: Song = { ...source, meta: { ...source.meta, barOffset: 0, arrangementBars: range.totalBars, grid, remarks: [
     ...(source.meta.remarks ?? []),
-    `Full arrangement: all ${range.totalBars} bars on a ${grid}-step grid, each part at one level${ghosts ? '; ghost notes are separate "_soft" parts' : ''}. Source detail keeps the original performance.`,
+    `Full arrangement: on a ${grid}-step grid, each part at one level${ghosts ? '; ghost notes are separate "_soft" parts' : ''}. Source detail keeps the original performance.`,
     ...(omitted.length ? [`Guitar parts that double another keep only their own notes (fills, solos): ${omitted.join(', ')}.`] : []),
     ...(shiftNote(shift, source.meta.bpm)),
   ] }, tracks: kept, sections: [] };

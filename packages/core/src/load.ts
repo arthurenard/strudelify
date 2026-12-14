@@ -1,5 +1,7 @@
 import type { IndexEntry, Song } from './types.js';
 import { songFromMidi, detectSectionsFromMidi } from './midi.js';
+import { barRange } from './strudel.js';
+import { chartFits, chartShift, shiftTonic, midiKey } from './playback-key.js';
 import { parseMcgill } from './mcgill.js';
 
 export type FileReader = (relativePath: string) => Promise<Uint8Array>;
@@ -29,6 +31,16 @@ export async function loadSong(entry: IndexEntry, read: FileReader): Promise<Son
       song.meta.tonic = mc.meta.tonic ?? song.meta.tonic;
       song.meta.mode = mc.meta.mode ?? song.meta.mode;
       song.meta.sources = ['mcgill', 'midi'];
+      const bars = barRange(song)?.totalBars;
+      if (bars && !chartFits(mc.sections.reduce((n, s) => n + s.bars, 0), bars)) {
+        const { tonic, mode } = song.meta;
+        const shift = chartShift(mc.sections, song.sections);
+        const playback = tonic ? { tonic: shift ? shiftTonic(tonic, shift) : tonic, mode } : midiKey(song.tracks);
+        if (playback && (playback.tonic !== tonic || playback.mode !== mode)) {
+          song.chartKey = { tonic, mode };
+          Object.assign(song.meta, playback);
+        }
+      }
     }
   }
   if (!song) throw new Error(`Entry ${entry.id} has no source files`);
@@ -40,4 +52,12 @@ export async function loadSong(entry: IndexEntry, read: FileReader): Promise<Son
   song.meta.artist = entry.artist;
   song.meta.year = entry.year;
   return song;
+}
+
+/** Re-evaluate metadata after combining sources, including charts moved by deduplication. */
+export async function syncPlaybackKey(entry: IndexEntry, read: FileReader) {
+  if (!entry.files.midi || !entry.files.mcgill) return;
+  const { meta } = await loadSong(entry, read);
+  if (meta.tonic) entry.key = `${meta.tonic} ${meta.mode ?? ''}`.trim();
+  else delete entry.key;
 }

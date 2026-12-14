@@ -1,4 +1,5 @@
 /** Note-event rendering: no rhythmic quantisation or averaged note velocities. */
+import { audibleTrack } from './audible.js';
 import { ACOUSTIC_DRUMS } from './acoustic-drums.js';
 import type { Song, Track, NoteEvent } from './types.js';
 import { barLength, barStart, barIndex, partName } from './midi.js';
@@ -75,7 +76,7 @@ export function compilePerformance(song: Song, opts: Required<CompileOptions>): 
   const range = barRange(song, opts.maxBars);
   if (!range) return ['silence'];
   const { firstBar, nBars } = range;
-  const selected = song.tracks.filter(t => !t.vocal && (opts.melody || t.role !== 'melody'));
+  const selected = song.tracks.filter(t => audibleTrack(t) && (opts.melody || t.role !== 'melody'));
   const pitched = capTracks(selected.filter(t => t.role !== 'drums'), opts.maxTracks);
   const lines = ['// Instrumental transcription: detected vocal parts omitted.', '// Original note onsets, durations and velocities; no rhythmic quantisation.', ''];
   if (song.meta.drumKit === 'acoustic') lines.push('// Acoustic drums: recorded VCSL percussion; cymbal/tom variants are approximations.', '');

@@ -23,7 +23,7 @@ export const OG_IMAGE = 'og.png';
 export const LANDING_POOL_SCRIPT = new RegExp(`\\s*<script type="application/json" id="${LANDING_POOL_ID}">[\\s\\S]*?<\\/script>`);
 
 /** What a song page shows beyond its index entry: the code the app opens the song on. */
-export interface SongFacts { code?: string }
+export interface SongFacts { code?: string; lineCount?: number }
 /** How much of the code a page carries as text: its start (the editor, which holds all of it, replaces the text). */
 export const STATIC_CODE_LINES = 200;
 /** An artist's songs as cards, each with its cover from the catalogue. */
@@ -126,6 +126,7 @@ export function songPage(shell: string, e: IndexEntry, group: readonly IndexEntr
     .replace(LANDING_POOL_SCRIPT, '')
     .replace('<section id="song" class="song" hidden aria-label="Song">', '<section id="song" class="song" aria-label="Song">')
     .replace('<section id="empty" class="empty" aria-label="Introduction">', '<section id="empty" class="empty" hidden aria-label="Introduction">')
+    .replace('</body>', () => `<script id="song-entry" data-id="${esc(e.id)}" data-artist="${esc(artist)}" type="application/json">${JSON.stringify(e).replace(/</g, '\\u003c')}</script></body>`)
     .replace('<p class="eyebrow" id="album"></p>', `<p class="eyebrow" id="album">${esc(albumLine(cover ?? {}, e))}</p>`)
     .replace('<h1 id="title" class="title"></h1>', `<h1 id="title" class="title ${titleSize(e.title)}">${esc(e.title)}</h1>`)
     .replace('<p class="artist" id="artist"></p>', `<p class="artist" id="artist"><a href="${artistPath(artist)}">${esc(artist)}</a></p>`)
@@ -137,9 +138,10 @@ export function songPage(shell: string, e: IndexEntry, group: readonly IndexEntr
   }
   if (facts.code) {
     const lines = facts.code.split('\n');
-    const shown = lines.length > STATIC_CODE_LINES ? [...lines.slice(0, STATIC_CODE_LINES), `// … ${lines.length - STATIC_CODE_LINES} more lines`] : lines;
+    const count = facts.lineCount ?? lines.length;
+    const shown = count > STATIC_CODE_LINES ? [...lines.slice(0, STATIC_CODE_LINES), `// … ${count - STATIC_CODE_LINES} more lines`] : lines;
     html = html
-      .replace('<span id="code-lines" class="code-lines"></span>', `<span id="code-lines" class="code-lines">${lines.length} lines</span>`)
+      .replace('<span id="code-lines" class="code-lines"></span>', `<span id="code-lines" class="code-lines">${count} lines</span>`)
       .replace('<div class="code-skel"', `<pre id="code-static" class="code-static">${esc(shown.join('\n'))}</pre>\n            <div class="code-skel"`);
   }
   if (more.length) {

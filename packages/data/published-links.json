@@ -1,0 +1,60 @@
+{
+  "redirects": {
+    "barry-manilow--copa-cabana": "barry-manilow--copacabana",
+    "billy-joel--it-s-still-rock-and-roll-to-me": "billy-joel--it-s-still-rock-n-roll-to-me",
+    "boyz-ii-men--ill-make-love-to-you": "boyz-ii-men--i-ll-make-love-to-you",
+    "chicago--hard-to-say-im-sorry": "chicago--hard-to-say-i-m-sorry",
+    "devo--jerkin-back-n-forth": "devo--jerkin-back-and-forth",
+    "erasure--oh-lamour": "erasure--oh-l-amour",
+    "gary-glitter--rock-n-roll-pt-2": "gary-glitter--rock-roll-part-2",
+    "john-elton--bennie-and-the-jets": "john-elton--bennie-the-jets",
+    "louis-armstrong--what-a-wonderful-world": "louis-armstrong--wonderful-world",
+    "oasis--dont-look-back-in-anger": "oasis--don-t-look-back-in-anger",
+    "pat-benatar--fire-ice": "pat-benatar--fire-and-ice",
+    "peter-paul-mary--i-dig-rock-and-roll-music": "peter-paul-mary--i-dig-rock-n-roll-music",
+    "pink-floyd--another-brick-in-the-wall-part-2": "pink-floyd--another-brick-in-the-wall",
+    "rick-derringer--rock-n-roll-hoochie-koo": "rick-derringer--rock-and-roll-hoochie-koo",
+    "the-animals--dont-bring-me-down": "the-animals--don-t-bring-me-down",
+    "the-beatles--baby-its-you": "the-beatles--baby-it-s-you",
+    "the-beatles--youve-got-to-hide-your-love-away": "the-beatles--you-ve-got-to-hide-your-love-away",
+    "the-human-league--dont-you-want-me": "the-human-league--don-t-you-want-me",
+    "wonder-stevie--ebony-and-ivory": "wonder-stevie--ebony-ivory"
+  },
+  "transcriptions": {
+    "cabrel-francis--si-tu-la-croises-un-jour": {
+      "file": "Cabrel Francis/Si tu la croises un jour.mid",
+      "popularity": 1,
+      "sha256": "4269ad70f6b80069b0f19ba9186415a50a19108f68d6f82a2d09d3a37d103fdd"
+    },
+    "enya--lothlorien": {
+      "file": "Enya/Lothlorien.1.mid",
+      "popularity": 2,
+      "sha256": "90aa44a81a141f2a68cc9e86514055c644ba4850d42038d479214dbeb55394a7"
+    },
+    "green-day--warning": {
+      "file": "Green Day/Warning.1.mid",
+      "popularity": 2,
+      "sha256": "6b9c6f6be577bc91e68be3f40d00bb0cbcd51ec1416e873eb5461a2e107c1f31"
+    },
+    "metallica--die-die-my-darling": {
+      "file": "Metallica/Die, Die My Darling.mid",
+      "popularity": 1,
+      "sha256": "a1331c558c2429c32cd74fab10dbfcc3adc222dccdb297d7d58c3bb180a24036"
+    },
+    "robert-john--the-lion-sleeps-tonight": {
+      "file": "Robert John/The Lion Sleeps Tonight.mid",
+      "popularity": 1,
+      "sha256": "59896a77b9085ffd3429e46c7910fd1c129aeade97cef077fac93af837a296cc"
+    },
+    "styx--crystal-ball": {
+      "file": "Styx/Crystal Ball.mid",
+      "popularity": 1,
+      "sha256": "2cf92751166793265878968819733f00cfb1f8a93746f72f049a59ac4d76d369"
+    },
+    "u2--the-electric-co": {
+      "file": "U2/The Electric Co..1.mid",
+      "popularity": 2,
+      "sha256": "53d22bb193085fe2b621033a164834cfe33573b0c82a11e9e4eadf6c9396f8ff"
+    }
+  }
+}

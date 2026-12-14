@@ -13,6 +13,8 @@ export interface SongMeta {
   loopBars?: number;
   /** Where that excerpt starts in the song: a bar of the Full arrangement's timeline (0 is its first bar). */
   loopFrom?: number;
+  /** Original song bars per loop bar, for regrouped metres. */
+  loopScale?: number;
   /** Steps per bar that a Main loop or Full arrangement quantised its notes to (onsets and lengths). */
   grid?: number;
   /** Explicit reviewed drum sound profile; otherwise use the default bank. */
@@ -113,6 +115,8 @@ export interface Song {
   sections: Section[];
   /** Human-annotated structure when the notes come from MIDI but McGill also has the song. */
   structure?: Section[];
+  /** Original annotation when the playback key differs from the chart. */
+  chartKey?: Pick<SongMeta, 'tonic' | 'mode'>;
   /** Note-level material from MIDI. Empty for McGill-only songs. */
   tracks: Track[];
 }

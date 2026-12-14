@@ -1,12 +1,13 @@
 # Strudelify
 
 Type a song name, get its instrumental arrangement as editable [Strudel](https://strudel.cc) code: the whole song,
-written as readable riffs. Choose Main loop for a phrase the song keeps coming back to, at least 12 seconds long
-(usually eight bars).
+written as readable riffs. Choose Main loop for a phrase the song keeps coming back to, usually eight bars.
+The selection targets at least 12 seconds when the transcription is long enough.
 No LLM involved: the music is compiled from open, machine-readable transcriptions.
 
-The bundled library contains **13,613 catalogue entries**: 13,177 with MIDI (3,261 of them score arrangements) and 436 with chord charts only.
-Of the MIDI entries, 303 also have a chord chart. A song held twice (two transcriptions under different spellings, a
+The local snapshot contains **13,613 catalogue entries**, including 13,177 MIDI entries and 436 charts alone.
+The December 2026 release rebuild produced 13,627 entries with 13,190 MIDI files (3,261 score arrangements),
+302 combined entries and 437 charts alone. A song held twice (two transcriptions under different spellings, a
 chord chart the builder did not pair with its MIDI) is one entry, playing the transcription that follows the
 recording best (see [One entry per song](#one-entry-per-song)); a song known under two different titles can still
 appear twice, so this is an entry count, not a verified count of distinct compositions. The website uses that
@@ -45,7 +46,7 @@ node packages/data/dist/dedupe.js     # one entry per song (--dry-run to see wha
 npm run build:web                     # the website, with the library baked in -> packages/web/dist
 ```
 
-The downloader checks every file against its pinned size (and SHA-256 or gzip checksum) before keeping
+The downloader checks every file against its pinned size and SHA-256 digest before keeping
 it, so an interrupted download or an error page is never taken for the data. The builder checks all of
 its inputs before it starts and swaps the new database in only once it is complete; a failed build leaves
 the working database alone. Song ids come from `packages/data/catalogue-ids.tsv`, which records every id
@@ -53,7 +54,8 @@ with the artist and title it names, so a rebuild keeps every shared link (`/song
 builder and the score importer add new songs to it (commit the file). A score is named like any song
 (`billie-eilish--bad-guy`) and recorded with its score number, since it may share its artist and title with a
 transcription already in the catalogue. `npm run data:refresh` re-reads each song's tempo and key
-from its own source files with the current analysis, without the raw datasets.
+from its own source files with the current analysis, without the raw datasets. Use
+`npm run data:refresh -- --combined-only` to update just the combined MIDI and chart entries.
 
 The web app imports core's compiled output, so after a change in `packages/core` run `npm run build`
 before the dev server picks it up.
@@ -75,7 +77,10 @@ catalogue, not a song; words inside a title only resolve when they explain nearl
 Ambiguous queries print the candidates and exit 1; pass the artist or the exact id. Songs not in the
 database also exit 1 with the nearest matches, never a silent substitute.
 
-The CLI defaults to an automatically selected **Main loop**, a phrase the song repeats (usually eight bars, sixteen for fast songs), written on a grid like the Full arrangement. Pass `--full-song` for the full arrangement, or `--source-detail` for unrounded MIDI events.
+The CLI defaults to an automatically selected **Main loop**, a phrase the song repeats (usually eight bars, longer for fast songs), written on a grid like the Full arrangement. Pass `--full-song` for the arrangement or `--source-detail` for unrounded MIDI events.
+Both use the CLI defaults of 200 four-beat bars and 12 pitched tracks. Increase `--max-bars` and
+`--max-tracks` for longer or denser songs. Main loop chooses its own length. Chart-only arrangements
+ignore both MIDI limits.
 
 Options: `--full-song`, `--source-detail`, `--no-melody` (also removes instrumental leads), `--max-bars <n>`, `--max-tracks <n>`
 (whole numbers of at least 1), `--json` (with `-o`, written to the file), `--url`, `--open` (exits 1 with the reason when no
@@ -137,6 +142,9 @@ with the site.
   the song repeats, selected automatically (see below); **Source detail** retains unrounded events.
   Switching style while it plays carries on from the same place in the song. Detected vocals are always excluded. Chord charts offer the same loop/full choice,
   but their accompaniment is generated from chord symbols.
+- The editor keeps the latest draft and its options per song for the tab session. Restore the draft
+  after changing options or returning to the song. When browser storage is unavailable, drafts
+  survive in-app navigation only. Download a copy to keep edits after closing the tab.
 - **Code**: the generated file in a Strudel editor with a wrap toggle, an always-visible horizontal
   scrollbar for the long note lines, copy, download and "Open in strudel.cc" (the code travels in the
   URL hash; a program too long for a browser's URL is download-only). Play, copy, download and open all
@@ -156,9 +164,9 @@ in `packages/web/vite.config.ts`, the pages themselves in `packages/web/src/prer
 
 - `song/<id>/index.html` is the app opened on the song: its own title ("Song — Artist: Strudel code"),
   description, canonical address, Open Graph and Twitter cards, structured data (`MusicComposition`
-  with its artist, and breadcrumbs), the song's facts, its Main loop code as plain text until the
-  editor loads, and links to the artist's other songs. The loops are compiled in worker threads (about
-  40 s for the catalogue).
+  with its artist, and breadcrumbs), the song's facts, a preview of its Full arrangement and links to
+  the artist's other songs. Worker threads compile each preview and return up to 200 lines with the
+  total line count. The browser can open a direct song link while a separate worker indexes search.
 - `song/<old id>/index.html`, for a song merged into another (`db/moved.json`, see
   [One entry per song](#one-entry-per-song)), sends its address on to the kept song (`noindex`, with the kept
   song as canonical); the app does the same for an address it is given.
@@ -182,8 +190,9 @@ dropped duplicates, the mix scaling), and every part's comment says its role, it
 
 ### MIDI songs
 
-The website and CLI default to **Main loop**, a phrase of the song: eight bars, or sixteen when eight
-would last under 12 seconds, four when they would last over 40 (median 17.5 s). Every bar is
+The website opens in **Full arrangement**. The CLI defaults to **Main loop**. An eight-bar phrase
+doubles until it reaches 12 seconds or the available source runs out. A phrase that would exceed
+40 seconds at eight bars uses four. Exceptional metres use a four-beat editing grid. Every bar is
 fingerprinted per section of the band (which pitch classes sound and where the onsets fall, drums by
 sound), so near repeats count. Each window is scored on how often the song plays it again, whether it
 recurs right after itself (so the loop's end leads back into its start as in the song), how much of the
@@ -289,6 +298,7 @@ compile(song, { timing: 'source' })                // unrounded instrumental eve
 
 ### Chord-only songs
 
+Main loop prefers a chorus with pitched chords and extends short sections into the surrounding chart.
 Each section becomes an `arrange()` row of chord symbols with generated piano voicings, root/slash-bass
 notes and a simple groove. The key and metre are the annotation header's; where the metre changes inside
 the song, bars keep their own length on the grid of the metre that lasts longest, and a comment lists the changes. The website labels this **Generated accompaniment**. Chord charts do not
@@ -330,8 +340,11 @@ usable is rejected (`packages/data/src/metadata.ts`). An import from the base ca
 candidates; the rest duplicate a song already in the catalogue or fail a check). All source archives and generated
 database files remain ignored by Git; the importer is the reproducible deliverable. The website's production build
 runs it after the base build, then the duplicate step (`npm run build:site`, which `vercel.json` names as Vercel's
-build command); if the import fails the site is built with the base catalogue, and if the duplicate step fails,
-with every entry. Each build writes `db/build.json` with its song, score and
+build command). The production build stops if score import, duplicate removal or preview compilation
+fails. Before prerendering, `published.js` verifies a destination for every address in the ledger.
+`published-links.json` records historical redirects and pins the original MIDI files for seven
+published transcriptions below the current pitched-note threshold. The build uses them only when
+an address has no other destination. Each build writes `db/build.json` with its song, score and
 cover counts and its commit, to check what a deployment carries.
 [Pipeline review](tools/pipeline-review.md) explains the source comparison and checks.
 
@@ -398,7 +411,8 @@ node tools/art-check.mjs --n 40 --random 10   # cover-art coverage and time-to-a
 node tools/resolve-covers.mjs          # the cover catalogue: every song not in packages/data/covers.tsv yet, most popular first (network; resumable, ~2.5 h for the catalogue)
 node tools/shot.mjs nirvana--smells-like-teen-spirit out.png [--mobile] [--full] [--wait ms] [--click "<css>"]
 node tools/ui-check.mjs                # headless UI check against the dev server (or STRUDELIFY_URL): errors, horizontal scroll at 390/768/1440, baked landing, canonical artists, lane labels, song addresses, old /#id links, More by, ?q=, no stale song while the next loads; exits 1 on failure
-node tools/library-check.mjs --timing=patterns --loop --workers=4 # every source file, compilation, runtime and loop boundary
+node tools/browser-regressions.mjs      # production preview on port 4179, add --full for playback on the real catalogue
+node tools/library-check.mjs --timing=patterns --loop --web --full --workers=4 # every source file, compilation, runtime and loop boundary
 node tools/loop-size.mjs              # catalogue-wide code-length distribution
 node tools/fixture-db.mjs             # a two-song database from the curated sources (never replaces one)
 node tools/make-icons.mjs             # redraw the icons and the link-preview image in packages/web/static

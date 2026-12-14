@@ -30,11 +30,11 @@ export interface Source {
   midi?: boolean;
 }
 
-const FILES: Source[] = [
+const FILES: (Source & { sha256: string })[] = [
   { name: 'billboard-2.0-index.csv', url: 'https://www.dropbox.com/s/o0olz0uwl9z9stb/billboard-2.0-index.csv?dl=1', bytes: 61_542, sha256: 'fc39435098814f1a4f1dd5c95c72aff399b648b78f33a59682924dfb9b5280fb' },
-  { name: 'billboard-2.0-salami_chords.tar.gz', url: 'https://www.dropbox.com/s/2lvny9ves8kns4o/billboard-2.0-salami_chords.tar.gz?dl=1', bytes: 340_263, extractsTo: 'McGill-Billboard' },
-  // The mirror has no HTTPS; the pinned size and the gzip checksum catch a truncated or damaged download.
-  { name: 'clean_midi.tar.gz', url: 'http://hog.ee.columbia.edu/craffel/lmd/clean_midi.tar.gz', bytes: 234_283_029, extractsTo: 'clean_midi', midi: true },
+  { name: 'billboard-2.0-salami_chords.tar.gz', url: 'https://www.dropbox.com/s/2lvny9ves8kns4o/billboard-2.0-salami_chords.tar.gz?dl=1', bytes: 340_263, sha256: 'a22e32bf24c8a18859ce18427c6501a7a72520185cddd6d882ceb3c61d02ec75', extractsTo: 'McGill-Billboard' },
+  // HTTP-only mirror. Pin from the archive matching all 9,916 catalogue MIDI files without separate provenance.
+  { name: 'clean_midi.tar.gz', url: 'http://hog.ee.columbia.edu/craffel/lmd/clean_midi.tar.gz', bytes: 234_283_029, sha256: 'de1bb64cbc0cf35545a05b5c3e786aa6890cfa144edffc4b827ff41bf8c33dc5', extractsTo: 'clean_midi', midi: true },
   // LMD-matched's confidence that a MIDI file (by its MD5) follows a recording: which transcription of a song to keep (dedupe.ts).
   { name: 'match_scores.json', url: 'http://hog.ee.columbia.edu/craffel/lmd/match_scores.json', bytes: 7_237_036, sha256: '267bc606dfa21f0ad0601a4a080972cd4ae8088fe4003b9bb2811b5be060a102', midi: true },
 ];

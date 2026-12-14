@@ -26,3 +26,10 @@ jobs:
       # The catalogue is not in the repository: build the website against a two-song fixture database.
       - run: node tools/fixture-db.mjs
       - run: npm run build:web
+      - name: Check editor and navigation in Chrome
+        run: |
+          npm run preview -w @strudelify/web -- --host 127.0.0.1 --port 4179 --strictPort &
+          preview=$!
+          trap 'kill "$preview" || true' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:4179/strudelify/ -o /dev/null
+          CHROME_PATH="$(command -v google-chrome)" node tools/browser-regressions.mjs

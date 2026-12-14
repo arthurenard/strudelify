@@ -121,6 +121,8 @@ describe('landing example sample', () => {
     const entries = realCatalogue();
     if (!entries) return;
     const ids = new Set(entries.map((e) => e.id));
-    for (const id of SPOTIFY_POPULAR_IDS) expect(ids.has(id), id).toBe(true);
+    const file = path.join(HERE, '..', '..', 'data', 'public', 'db', 'moved.json');
+    const moved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+    for (const id of SPOTIFY_POPULAR_IDS) expect(ids.has(moved[id] ?? id), id).toBe(true);
   });
 });

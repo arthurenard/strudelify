@@ -23,6 +23,23 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(eligible({**valid, 'rating': '0', 'n_ratings': '0', 'n_favorites': '9'}))
         self.assertFalse(eligible({**valid, 'rating': '3', 'n_ratings': '2', 'n_favorites': '50'}))
 
+    def test_blank_ratings_and_bad_favorites(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            source, archive, dest = base / 'scores.csv', base / 'scores.tar.gz', base / 'stage'
+            with source.open('w', newline='', encoding='utf-8') as f:
+                writer = csv.DictWriter(f, fieldnames=row().keys())
+                writer.writeheader()
+                writer.writerow({**row(), 'n_favorites': 'n/a'})
+                writer.writerow({**row(), 'rating': '', 'n_ratings': '', 'n_favorites': '11'})
+            with tarfile.open(archive, 'w:gz') as f:
+                member = tarfile.TarInfo('mid/test.mid')
+                member.size = 14
+                f.addfile(member, io.BytesIO(b'MThd' + b'0' * 10))
+            select(source, archive, dest, 100)
+            item, = json.loads((dest / 'manifest.json').read_text())
+            self.assertEqual((item['rating'], item['ratings']), (0, 0))
+
     def test_safe_extraction_and_metadata_deduplication(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory); csvfile = base / 'source.csv'; archive = base / 'mid.tar.gz'; dest = base / 'stage'

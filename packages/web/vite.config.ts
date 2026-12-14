@@ -6,7 +6,7 @@ import { Worker } from 'node:worker_threads';
 import type { IndexEntry } from '@strudelify/core';
 import { bakeLanding } from './src/landing.js';
 import { songPath, sitePath, setBase, setArtistAliases, canonicalArtists } from './src/ui.js';
-import { homePage, songPage, movedPage, notFoundPage, artists, artistPage, artistsPage, sitemap, robots, compact, LETTERS } from './src/prerender.js';
+import { STATIC_CODE_LINES, type SongFacts, homePage, songPage, movedPage, notFoundPage, artists, artistPage, artistsPage, sitemap, robots, compact, LETTERS } from './src/prerender.js';
 import { readCovers, coverShards, COVER_SHARDS, type Cover } from './src/covers.js';
 
 const DB = path.resolve(import.meta.dirname, '..', 'data', 'public', 'db');
@@ -131,18 +131,20 @@ function siteUrl(): string | null {
   return origin;
 }
 
-/** Every song's code as the app first shows it, compiled in worker threads (a song whose code fails maps to null). */
-async function compileCodes(entries: IndexEntry[]): Promise<Map<string, string | null>> {
+/** Every song's code as the app first shows it, compiled in worker threads. */
+async function compileCodes(entries: IndexEntry[]): Promise<Map<string, SongFacts>> {
   // Every core (the main thread only waits): Vercel's Hobby builds have two.
   const workers = Math.max(1, Math.min(8, os.availableParallelism()));
   const shares = Array.from({ length: workers }, (_, w) => entries.filter((_, i) => i % workers === w)).filter((s) => s.length);
-  const results = await Promise.all(shares.map((share) => new Promise<[string, string | null][]>((resolve, reject) => {
-    const worker = new Worker(path.resolve(import.meta.dirname, 'scripts/code-worker.mjs'), { workerData: { db: DB, entries: share } });
+  const results = await Promise.all(shares.map((share) => new Promise<[string, SongFacts][]>((resolve, reject) => {
+    const worker = new Worker(path.resolve(import.meta.dirname, 'scripts/code-worker.mjs'), { workerData: { db: DB, entries: share, limit: STATIC_CODE_LINES } });
     worker.once('message', resolve);
     worker.once('error', reject);
     worker.once('exit', (code) => { if (code) reject(new Error(`A song-page worker exited with code ${code}`)); });
   })));
-  return new Map(results.flat());
+  const codes = new Map(results.flat());
+  if (entries.some(e => !codes.get(e.id)?.code)) throw new Error('Missing song preview');
+  return codes;
 }
 
 /**
@@ -174,7 +176,7 @@ function prerenderPlugin(): Plugin {
       const groups = artists(entries);
       const songsOf = new Map(groups.flatMap((g) => g.entries.map((e) => [e.id, g.entries] as const)));
       const known = readCatalogue(true);
-      for (const e of entries) write(`song/${e.id}/index.html`, compact(songPage(shell, e, songsOf.get(e.id) ?? [], { code: codes.get(e.id) ?? undefined }, site, known)));
+      for (const e of entries) write(`song/${e.id}/index.html`, compact(songPage(shell, e, songsOf.get(e.id) ?? [], codes.get(e.id)!, site, known)));
       for (const g of groups) write(`artist/${g.slug}/index.html`, compact(artistPage(g, css, site, known)));
       // A replaced transcription's address sends its visitors on to the song's page.
       const byId = new Map(entries.map((e) => [e.id, e]));
@@ -194,8 +196,7 @@ function prerenderPlugin(): Plugin {
       }, null, 2)}\n`);
       const icons = path.resolve(import.meta.dirname, 'static');
       for (const file of fs.readdirSync(icons)) fs.copyFileSync(path.join(icons, file), path.join(outDir, file));
-      const failed = [...codes.values()].filter((c) => c === null).length;
-      this.info?.(`prerendered ${entries.length} song and ${groups.length} artist pages in ${((Date.now() - started) / 1000).toFixed(1)} s${failed ? ` (${failed} without code)` : ''}; covers for ${listed.size} of ${entries.length} songs`);
+      this.info?.(`prerendered ${entries.length} song and ${groups.length} artist pages in ${((Date.now() - started) / 1000).toFixed(1)} s; covers for ${listed.size} of ${entries.length} songs`);
       if (!site) console.warn('[strudelify-prerender] SITE_URL is not set: pages have no canonical links, Open Graph addresses or sitemap.');
     },
   };

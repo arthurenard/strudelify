@@ -133,6 +133,7 @@ export function tokenize(text: string, typing = false): string[] {
 
 /** Lower-case ASCII with diacritics stripped, `&` spelled out and apostrophes removed; other punctuation stays. */
 function fold(text: string): string {
+  if (/^[a-zA-Z0-9 .-]+$/.test(text)) return text.toLowerCase();
   return text
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -271,11 +272,11 @@ export function sameSongTitle(a: readonly string[], b: readonly string[]): boole
  * parentheticals) and how many of the first are optional: the parenthetical, and a leading "the", which is
  * left out as often as it is typed ("house of the rising sun"; a two-word title keeps it: "The Wall").
  */
-function titleWords(title: string): { words: string[]; lead: number } {
-  const { lead, main } = splitTitle(title);
-  const parenthetical = tokenize(lead);
+function titleWords(title: string, parts = splitTitle(title)): { words: string[]; lead: number } {
+  const { lead, main } = parts;
+  const parenthetical = lead ? tokenize(lead) : [];
   const words = tokenize(main);
-  return { words: [...parenthetical, ...words], lead: parenthetical.length + (words.length >= 3 && words[0] === 'the' ? 1 : 0) };
+  return { words: lead ? [...parenthetical, ...words] : words, lead: parenthetical.length + (words.length >= 3 && words[0] === 'the' ? 1 : 0) };
 }
 
 /**
@@ -292,7 +293,8 @@ export function isDuplicateTitle(a: string, b: string): boolean {
     return !!text(a) && text(a) === text(b);
   }
   // Parenthetical part numbers identify separate works, not optional alternate titles.
-  const numbers = (s: string) => tokenize(s).filter(t => /^\d+$/.test(t)).join(' ');
+  // A soundtrack credit can name a sequel even when the song itself has no part number.
+  const numbers = (s: string) => tokenize(s.replace(/\(\s*from\s+[^)]*\)/gi, '')).filter(t => /^\d+$/.test(t)).join(' ');
   if (numbers(a) !== numbers(b)) return false;
   const [ta, tb] = [titleWords(a), titleWords(b)];
   const [ca, cb] = [ta.words.slice(ta.lead), tb.words.slice(tb.lead)];
@@ -467,8 +469,16 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
   const docs: Doc[] = new Array(N);
   const artistKeys = new Set<string>();
   const cataloguePop = new Map<string, number>();
+  // Many entries share an artist. Normalize and split each distinct spelling just once.
+  const artists = new Map<string, { words: string[]; core: string[]; key: string; ids?: Int32Array }>();
   for (const e of entries) {
-    const key = artistKeyOf(tokenize(e.artist));
+    let artist = artists.get(e.artist);
+    if (!artist) {
+      const words = tokenize(e.artist), core = artistCoreWords(words);
+      artist = { words, core, key: core.slice().sort().join(' ') };
+      artists.set(e.artist, artist);
+    }
+    const { key } = artist;
     cataloguePop.set(key, (cataloguePop.get(key) ?? 0) + Math.max(0, e.popularity ?? 0));
   }
   /**
@@ -477,7 +487,8 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
    */
   const glued = new Map<string, GluedRun>();
   const glue = (words: string[], from: number, to: number) => {
-    const key = words.slice(from, to).join('');
+    let key = words[from];
+    for (let i = from + 1; i < to; i++) key += words[i];
     if (key.length > ALIAS_MAX) return;
     let run = glued.get(key);
     if (!run) glued.set(key, (run = { ids: [], words: 0 }));
@@ -498,22 +509,26 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
   const artistPostings: number[] = [];
   for (let d = 0; d < N; d++) {
     const e = entries[d];
-    const { extras } = splitTitle(e.title);
-    const { words: title, lead } = titleWords(e.title);
-    const titleSet = new Set(title);
+    const parts = splitTitle(e.title);
+    const { words: title, lead } = titleWords(e.title, parts);
+    const full = parts.main === e.title ? title : tokenize(e.title);
     const titleStr = ' ' + title.join(' ') + ' ';
     // Parenthesised parts and "O'Riley -> o riley" style splits are searchable, at a lower
     // weight, and each of them is also an alternative reading of the whole title.
     const alts: string[] = [];
     const extraTokens: string[] = [];
-    for (const src of [...extras, splitApostrophes(e.title)]) {
-      const toks = tokenize(src);
+    const split = splitApostrophes(e.title);
+    const alternatives = parts.extras;
+    if (split !== e.title || full !== title) alternatives.push(split);
+    for (const src of alternatives) {
+      const toks = src === e.title ? full : tokenize(src);
       if (!toks.length) continue;
       const str = ' ' + toks.join(' ') + ' ';
       if (str !== titleStr && !alts.includes(str)) alts.push(str);
-      for (const w of toks) if (!titleSet.has(w)) extraTokens.push(w);
+      for (const w of toks) if (!title.includes(w)) extraTokens.push(w);
     }
-    const artist = tokenize(e.artist);
+    const info = artists.get(e.artist)!;
+    const { words: artist, key: artistKey, core } = info;
     const masks = new Map<number, number>();
     const add = (words: string[], f: number) => {
       for (const w of words) {
@@ -542,9 +557,7 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
       if (!aliasFirst[alias] || first < aliasFirst[alias]) aliasFirst[alias] = first;
       aliases.push(alias);
     }
-    const artistKey = artistKeyOf(artist);
     if (cataloguePop.get(artistKey)! >= INITIALS_CATALOGUE) {
-      const core = artistCoreWords(artist);
       const variants = [core.map((w) => w[0]).join('')];
       if (artist.includes('and')) variants.push(artist.filter((w) => w !== 'the').map((w) => (w === 'and' ? 'n' : w[0])).join(''));
       for (const v of variants) {
@@ -561,10 +574,10 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
       if (pop > termPop[id]) termPop[id] = pop;
       if (m & F_ARTIST) artistPostings[id] = (artistPostings[id] ?? 0) + 1;
     }
-    const artistCore = Int32Array.from(artistCoreWords(artist).map((w) => termId.get(w)!));
+    const artistCore = info.ids ??= Int32Array.from(core.map((w) => termId.get(w)!));
     docs[d] = {
       title,
-      full: tokenize(e.title),
+      full,
       titleIds: Int32Array.from(title.map((w) => termId.get(w)!)),
       lead,
       artistCore,
@@ -577,7 +590,7 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
       catalogue: 0,
       artistWeight: 0,
       cover: COVER_RE.test(e.artist),
-      eponymous: artistCoreWords(title.slice(lead)).join(' ') === artistCoreWords(artist).join(' '),
+      eponymous: artistCoreWords(title.slice(lead)).join(' ') === core.join(' '),
       arrangement: e.provenance?.provider === 'pdmx',
     };
     artistKeys.add(artistKey);

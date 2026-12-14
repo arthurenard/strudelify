@@ -34,9 +34,8 @@ export function queryPattern(pattern, start, end) {
 }
 
 /** Admission gate for automatically imported transcriptions; checks actual runtime events. */
-export function validatePattern(code, bars) {
-  if (!(bars > 0 && bars <= 16)) throw Error('Invalid main-loop period');
-  const pattern = evaluatePattern(code);
+export function validatePattern(code, bars, pattern = evaluatePattern(code)) {
+  if (!Number.isSafeInteger(bars) || bars < 1 || bars > 128) throw Error('Invalid main-loop period');
   const snapshot = start => queryPattern(pattern, start, start + bars).filter(e => e.hasOnset()).map(e => {
     for (const key of ['duration', 'velocity', 'gain', 'pan']) {
       if (typeof e.value[key] === 'number' && !Number.isFinite(e.value[key])) throw Error(`Invalid runtime ${key}`);

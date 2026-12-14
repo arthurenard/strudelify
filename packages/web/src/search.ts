@@ -2,26 +2,29 @@
  * The song index and the command-palette search: loading, ranking for display, rendering rows,
  * keyboard navigation. Picking a row calls the handler registered with `onChoose`.
  */
-import { createIndex, type IndexEntry, type SongIndex } from '@strudelify/core';
+import { workerClient } from './worker-client.js';
+import type { BrowserIndex } from './state.js';
+import type { IndexEntry } from '@strudelify/core';
 import { el, setStatus, showBanner } from './dom.js';
 import { state } from './state.js';
 import { lookupThumbnail, peekArt, thumbnailUrl, type ArtInfo } from './art.js';
 import {
-  esc, songTint, initial, highlightTokens, highlight, buildArtistIndex, artistMatch, queryLooksLikeTitle, byPopularity,
-  displayArtist, tidyHits, rowFacts, setArtistAliases, canonicalArtists, type ArtistGroup,
+  esc, songTint, initial, highlightTokens, highlight, artistMatch, queryLooksLikeTitle, byPopularity,
+  displayArtist, tidyHits, rowFacts, setArtistAliases, type ArtistGroup,
 } from './ui.js';
 
 // ---------- index ----------
-let indexPromise: Promise<SongIndex> | null = null;
+let indexPromise: Promise<BrowserIndex> | null = null;
 /** Callbacks run once the index is in (landing hydration, routing). */
-const indexListeners: ((idx: SongIndex) => void)[] = [];
-export function onIndex(fn: (idx: SongIndex) => void) { if (state.index) fn(state.index); else indexListeners.push(fn); }
+const indexListeners: ((idx: BrowserIndex) => void)[] = [];
+export function onIndex(fn: (idx: BrowserIndex) => void) { if (state.index) fn(state.index); else indexListeners.push(fn); }
 /** Entries by id, built once with the index (routing, the landing cards and the Recent group all look ids up). */
 let byId = new Map<string, IndexEntry>();
+let popularEntries: IndexEntry[] = [];
 export const entryById = (id: string): IndexEntry | undefined => byId.get(id);
 
 /** The song index, fetched once. `quiet`: a background load (the landing page at idle) shows no progress in the header. */
-export function getIndex({ quiet = false } = {}): Promise<SongIndex> {
+export function getIndex({ quiet = false } = {}): Promise<BrowserIndex> {
   if (state.index) return Promise.resolve(state.index);
   if (indexPromise) return indexPromise;
   if (!quiet) setStatus('Loading…');
@@ -29,19 +32,23 @@ export function getIndex({ quiet = false } = {}): Promise<SongIndex> {
     const res = await fetch(`${import.meta.env.BASE_URL}db/index.json`);
     if (!res.ok) throw new Error(`index.json: HTTP ${res.status}`);
     const entries: IndexEntry[] = await res.json();
-    const idx = createIndex(entries);
+    const ranking = workerClient(() => new Worker(new URL('./ranking.worker.ts', import.meta.url), { type: 'module' }),
+      entries, () => import('./ranking.js'));
+    const { aliases, groups, popular } = await ranking.ready;
+    popularEntries = popular.map(i => entries[i]);
+    const idx: BrowserIndex = { entries, search: (text, limit) => ranking.run({ text, limit }) };
     byId = new Map(entries.map((e) => [e.id, e]));
     state.index = idx;
-    setArtistAliases(canonicalArtists(entries)); // one spelling per artist before anything groups or displays them
-    state.artistIndex = buildArtistIndex(entries);
+    setArtistAliases(aliases);
+    state.artistIndex = new Map(groups.map(g => [g.key, { name: g.name, entries: g.rows.map(i => entries[i]) }]));
     state.indexError = null;
-    setStatus('');
+    if (!quiet) setStatus('');
     for (const fn of indexListeners.splice(0)) fn(idx);
     return idx;
   })().catch((e: Error) => {
     state.indexError = e.message;
     indexPromise = null;
-    setStatus('');
+    if (!quiet) setStatus('');
     showBanner(`The song database could not be loaded (${e.message}).`, () => { getIndex().catch(() => {}); });
     throw e;
   });
@@ -123,13 +130,17 @@ function openPanel(open: boolean) {
   el.resultsPanel.hidden = !open;
   if (open) loadRowCovers();
   el.q.setAttribute('aria-expanded', String(open));
-  if (!open) { el.q.removeAttribute('aria-activedescendant'); activeRow = -1; }
+  if (!open) {
+    clearTimeout(searchTimer);
+    clearTimeout(previewTimer);
+    searchSeq++;
+    cancelCovers();
+    el.q.removeAttribute('aria-activedescendant');
+    activeRow = -1;
+  }
 }
 /** Close the palette and clear the box (a song was picked or left); a search still pending is dropped with it. */
 export function closeSearch() {
-  clearTimeout(searchTimer);
-  searchSeq++;
-  cancelCovers();
   openPanel(false);
   el.q.value = '';
   el.qClear.hidden = true;
@@ -162,6 +173,8 @@ function rowHtml(e: IndexEntry, tokens: string[], inGroup: boolean): string {
 }
 
 function resetRows() {
+  clearTimeout(previewTimer);
+  el.q.removeAttribute('aria-activedescendant');
   coverObserver?.disconnect();
   cancelCovers();
   el.results.innerHTML = '';
@@ -204,7 +217,7 @@ function renderDefault() {
   if (recent.length) { addGroup('Recent'); for (const e of recent) makeRow(e, []); }
   const own = new Set(recent.map((e) => e.id));
   addGroup('Popular', 'most transcribed');
-  for (const e of byPopularity(idx.entries).filter((e) => !own.has(e.id)).slice(0, recent.length ? 6 : 8)) makeRow(e, []);
+  for (const e of popularEntries.filter((e) => !own.has(e.id)).slice(0, recent.length ? 6 : 8)) makeRow(e, []);
   el.resultsFoot.innerHTML = `<span>${idx.entries.length.toLocaleString('en-US')} library entries · type to search</span>${KEYS_HINT}`;
   shownQuery = '';
   openPanel(true);
@@ -272,9 +285,14 @@ async function runSearch() {
   try {
     const idx = await getIndex();
     if (seq !== searchSeq || el.q.value.trim() !== text) return;
-    renderResults(text, tidyHits(idx.search(text, 14), text).slice(0, 12));
+    const hits = await idx.search(text, 14);
+    if (seq !== searchSeq || el.q.value.trim() !== text) return;
+    renderResults(text, tidyHits(hits, text).slice(0, 12));
     shownQuery = text;
+    return true;
   } catch {
+    if (seq !== searchSeq || el.q.value.trim() !== text) return;
+    resetRows();
     el.results.innerHTML = `<li class="msg error" role="presentation">Could not load the song database<small>${esc(state.indexError ?? '')}</small></li>`;
     el.resultsFoot.innerHTML = '';
     openPanel(true);
@@ -283,13 +301,23 @@ async function runSearch() {
 el.q.addEventListener('input', () => {
   el.qClear.hidden = !el.q.value;
   clearTimeout(searchTimer);
+  searchSeq++;
   searchTimer = window.setTimeout(runSearch, 120);
 });
 el.q.addEventListener('focus', () => {
-  if (el.q.value.trim()) { if (rows.length) openPanel(true); }
-  else getIndex().then(() => { if (document.activeElement === el.q && !el.q.value.trim()) renderDefault(); }).catch(() => {});
+  if (el.q.value.trim()) { void runSearch(); }
+  else {
+    const seq = searchSeq;
+    getIndex().then(() => {
+      if (seq === searchSeq && document.activeElement === el.q && !el.q.value.trim()) renderDefault();
+    }).catch(() => {});
+  }
 });
-el.q.addEventListener('blur', () => { window.setTimeout(() => openPanel(false), 120); });
+el.q.addEventListener('blur', () => {
+  clearTimeout(searchTimer);
+  searchSeq++;
+  window.setTimeout(() => { if (document.activeElement !== el.q) openPanel(false); }, 120);
+});
 el.q.addEventListener('keydown', (e) => {
   const open = !el.resultsPanel.hidden;
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -306,10 +334,10 @@ el.q.addEventListener('keydown', (e) => {
     else {
       clearTimeout(searchTimer);
       const text = el.q.value.trim();
-      void runSearch().then(() => { if (text && shownQuery === text && el.q.value.trim() === text && rows.length) choose(rows[0].entry); });
+      void runSearch().then(rendered => { if (rendered && text && shownQuery === text && el.q.value.trim() === text && rows.length) choose(rows[0].entry); });
     }
   } else if (e.key === 'Escape') {
-    if (open) openPanel(false); else el.q.blur();
+    openPanel(false); if (!open) el.q.blur();
   } else if (e.key === 'Tab') openPanel(false);
 });
 // Pressing the clear button must not blur the box: its blur would close the palette the click reopens.

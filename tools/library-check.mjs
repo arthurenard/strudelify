@@ -6,8 +6,8 @@ import vm from 'node:vm';
 import os from 'node:os';
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadSong, compile, timeline, barRange, normaliseText } from '../packages/core/dist/index.js';
-import { evaluatePattern, queryPattern } from './strudel-runtime.mjs';
+import { loadSong, render, hasBacking, barRange, normaliseText } from '../packages/core/dist/index.js';
+import { evaluatePattern, queryPattern, validatePattern } from './strudel-runtime.mjs';
 
 function sizeSummary(rows) {
   const percentile = (key, p) => [...rows].sort((a, b) => a[key] - b[key])[Math.max(0, Math.ceil(rows.length * p) - 1)]?.[key];
@@ -71,13 +71,18 @@ for (const entry of entries) {
     if (entry.files.midi) report.midi++; else report.chordsOnly++;
     if (entry.files.midi && entry.files.mcgill) report.both++;
     const song = await loadSong(entry, async (file) => fs.readFileSync(path.join(db, file)));
-    const code = compile(song, options);
+    const { code, timeline: tl } = render(song, process.argv.includes('--web') ? { ...options, melody: !hasBacking(song) } : options);
     report.codeSizes.push({ id: entry.id, chars: code.length, lines: code.split("\n").length });
     new vm.Script(code);
-    const tl = timeline(song, options);
     if (!(tl.bars > 0 && Number.isFinite(tl.bars) && tl.cpm > 0 && Number.isFinite(tl.cpm))) throw new Error('Invalid timeline');
     if (/\b(?:NaN|Infinity|undefined)\b/.test(code.split('\n').filter(l => !l.startsWith('//')).join('\n'))) throw new Error('Non-finite generated code');
     const pattern = evaluatePattern(code);
+    if (form === 'loop' && !/^silence$/m.test(code)) {
+      validatePattern(code, tl.bars, pattern);
+      if (!song.tracks.length && !tl.chords.some(Boolean) && !/note\(/.test(code)) throw Error('No pitched chord');
+      if (tl.bars * tl.secondsPerBar < 12 - 1e-6 && (barRange(song)?.totalBars ?? Infinity) > tl.bars)
+        throw Error('Short loop despite available source material');
+    }
     report.patterns += [...code.matchAll(/(?:note\(|mini\(|s\(|\[\d+,\s*)(["'])(?:[^"'\\]|\\.)*\1/g)].length;
     const snapshot = (bar) => queryPattern(pattern, bar, bar + 1).map(event => {
       for (const key of ['duration', 'gain', 'pan']) if (typeof event.value[key] === 'number' && !Number.isFinite(event.value[key])) throw new Error(`Invalid runtime ${key}`);

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import { selectLoop, loopLength, LONGEST_SECONDS } from '../src/loop.js';
-import { compile, timeline, barRange } from '../src/strudel.js';
+import { compile, timeline, barRange, hasBacking } from '../src/strudel.js';
 import { loadSong } from '../src/load.js';
 import type { Song, NoteEvent } from '../src/types.js';
 // @ts-expect-error Node runtime harness.
@@ -38,10 +38,10 @@ describe('automatic main loops', () => {
     selected.tracks.forEach(t => t.notes = t.notes.filter(n => n.start < 16));
     expect(barRange(selected)).toEqual({ firstBar: 0, nBars: 8, totalBars: 8 });
   });
-  it('lasts a phrase: eight bars, sixteen when eight would be very short, four when very long', () => {
+  it('lasts a phrase: eight bars, doubled as needed when eight would be very short, four when very long', () => {
     const meta = fixture().meta;
     expect(loopLength(meta, 100)).toBe(8); // 16 s at 120 bpm
-    expect(loopLength({ ...meta, bpm: 180, beatsPerBar: 2 }, 100)).toBe(16); // 5.3 s for eight bars of 2/4
+    expect(loopLength({ ...meta, bpm: 180, beatsPerBar: 2 }, 100)).toBe(32); // 5.3 s for eight bars of 2/4
     expect(loopLength({ ...meta, bpm: 40, beatsPerBar: 6 }, 100)).toBe(4); // 72 s for eight bars of 6/4
     expect(loopLength(meta, 5)).toBe(5);
   });
@@ -120,6 +120,45 @@ describe('automatic main loops', () => {
     expect(selectLoop(source).song.sections[0].chords).toEqual([{ symbol: 'F', beats: 16 }, { symbol: 'G', beats: 16 }]);
     validatePattern(compile(source, { form: 'loop' }), 8);
   });
+  it('ignores a muted backing track, including per-note overrides', () => {
+    const song = fixture();
+    song.tracks[0].notes.forEach(n => { n.volume = 0; });
+    song.tracks[1].role = 'melody';
+    expect(hasBacking(song)).toBe(false);
+    for (const opts of [{ form: 'loop', timing: 'patterns' }, { timing: 'patterns' }, { timing: 'source' }] as const) {
+      const code = compile(song, { ...opts, melody: !hasBacking(song) });
+      expect(code.trimEnd()).not.toMatch(/silence$/);
+      expect(code).not.toContain('const bass =');
+      expect(compile(song, { ...opts, melody: false }).trimEnd()).toMatch(/silence$/);
+    }
+    song.tracks[0].notes[0].volume = .5;
+    expect(hasBacking(song)).toBe(true);
+  });
+
+  it('prefers pitched chorus material and extends the phrase to a playable duration', () => {
+    const song = fixture();
+    song.tracks = [];
+    song.sections = [
+      { label: 'pre-chorus', bars: 8, chords: [{ symbol: 'C', beats: 32 }] },
+      { label: 'chorus', bars: 1, chords: [{ symbol: null, beats: 4 }] },
+      { label: 'chorus', bars: 2, chords: [{ symbol: 'F', beats: 8 }] },
+      { label: 'verse', bars: 8, chords: [{ symbol: 'D', beats: 32 }] },
+    ];
+    const loop = timeline(song, { form: 'loop' });
+    expect(loop.from).toBe(9);
+    expect(loop.chords[0]).toBe('F');
+    expect(loop.bars * loop.secondsPerBar).toBeGreaterThanOrEqual(12);
+  });
+
+  it('preserves elapsed position when regrouping unusually short bars', () => {
+    const song = fixture();
+    song.meta.beatUnit = 64;
+    song.meta.beatsPerBar = 2;
+    const loop = timeline(song, { form: 'loop' });
+    expect(loop.scale).toBe(32);
+    expect(loop.bars * loop.secondsPerBar).toBeGreaterThanOrEqual(12);
+  });
+
   it('rejects invalid and non-repeating imported output in the runtime gate', () => {
     expect(() => validatePattern('silence', 2)).toThrow('No playable');
     expect(() => validatePattern('note("<c d e>")', 2)).toThrow('boundary');

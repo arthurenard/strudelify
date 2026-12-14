@@ -4,7 +4,7 @@
  * them, see `loadSong`), and imported score titles and artists are cleaned again (see metadata.ts).
  * An imported score whose title or artist names nothing is removed with its file. Song choice and
  * ids are left alone; a full rebuild (build.ts) is what re-selects sources.
- * Usage: node dist/refresh.js [--dry-run] [--db=/absolute/path]
+ * Usage: node dist/refresh.js [--dry-run] [--combined-only] [--db=/absolute/path]
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,6 +14,7 @@ import { cleanArtist, cleanTitle } from './metadata.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DB = path.resolve(process.argv.find((x) => x.startsWith('--db='))?.slice(5) ?? path.join(ROOT, 'public/db'));
+const combinedOnly = process.argv.includes('--combined-only');
 const dryRun = process.argv.includes('--dry-run');
 
 async function main() {
@@ -25,7 +26,8 @@ async function main() {
   const removed: IndexEntry[] = [], failed: { id: string; error: string }[] = [];
   const kept: IndexEntry[] = [];
   for (const entry of entries) {
-    if (entry.provenance?.provider === 'pdmx') {
+    if (combinedOnly && !(entry.files.mcgill && entry.files.midi)) { kept.push(entry); continue; }
+    if (!combinedOnly && entry.provenance?.provider === 'pdmx') {
       const title = cleanTitle(entry.title), artist = cleanArtist(entry.artist);
       if (!title || !artist) { removed.push(entry); continue; }
       if (title !== entry.title) { changes.title++; entry.title = title; }
@@ -44,7 +46,7 @@ async function main() {
   console.log(JSON.stringify({ entries: entries.length, changed: changes, removed: removed.map((e) => e.id), failed, dryRun }, null, 2));
   if (failed.length) throw new Error(`${failed.length} entries could not be read; nothing was written.`);
   if (dryRun) return;
-  kept.sort((a, b) => a.artist.localeCompare(b.artist, 'en') || a.title.localeCompare(b.title, 'en'));
+  if (!combinedOnly) kept.sort((a, b) => a.artist.localeCompare(b.artist, 'en') || a.title.localeCompare(b.title, 'en'));
   fs.writeFileSync(`${file}.next`, JSON.stringify(kept));
   fs.renameSync(`${file}.next`, file);
   // Files go only once the index no longer names them.

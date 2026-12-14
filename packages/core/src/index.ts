@@ -12,3 +12,4 @@ export * from './key.js';
 export * from './load.js';
 export * from './loop.js';
 export * from './arrangement.js';
+export * from './playback-key.js';

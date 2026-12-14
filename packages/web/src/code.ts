@@ -12,34 +12,86 @@ let lineCount = 0;
 let editorConfigured = false;
 /** The code last put in the editor: anything else there is the user's edit. */
 let generated = '';
+const fallback = document.createElement('textarea');
+fallback.className = 'plain-code';
+fallback.setAttribute('aria-label', 'Strudel code');
+fallback.hidden = true;
+el.editor.after(fallback);
+
+function setText(code: string) {
+  fallback.hidden = !!ed();
+  el.editor.hidden = !ed();
+  if (ed()) ed()!.setCode(code);
+  else fallback.value = code;
+  countLines(code);
+}
+function countLines(code: string) {
+  lineCount = 1;
+  for (let i = code.indexOf('\n'); i !== -1; i = code.indexOf('\n', i + 1)) lineCount++;
+  el.codeLines.textContent = `${lineCount} lines`;
+  requestAnimationFrame(syncCap);
+}
+let editTimer: number | undefined;
+el.codeBody.addEventListener('input', () => {
+  clearTimeout(editTimer);
+  editTimer = window.setTimeout(() => {
+    if (!shownId) return;
+    const text = editorCode();
+    countLines(text);
+    saveDraft(text);
+    if (el.open.getAttribute('aria-disabled') === 'true' && text.length * 4 / 3 <= MAX_SHARE_URL) syncActions(text);
+  }, 150);
+});
+
+export interface Settings { style: string; bars: string; melody: boolean }
+interface Draft { settings: Settings; code: string }
+let settings: Settings | undefined;
+const drafts = new Map<string, Draft>();
+const draftKey = (id: string) => 'strudelify:draft:' + id;
+export function draftFor(id: string): Draft | undefined {
+  if (drafts.has(id)) return drafts.get(id);
+  try {
+    const d = JSON.parse(sessionStorage.getItem(draftKey(id)) ?? 'null');
+    if (typeof d?.code === 'string' && typeof d.settings?.melody === 'boolean' &&
+      ['patterns', 'loop', 'source'].includes(d.settings.style) && typeof d.settings.bars === 'string') return d;
+  } catch { /* storage unavailable */ }
+}
+export function saveDraft(text = editorCode()) {
+  clearTimeout(editTimer);
+  if (!shownId || !settings || text === generated) return;
+  const draft = { settings, code: text };
+  drafts.set(shownId, draft);
+  try { sessionStorage.setItem(draftKey(shownId), JSON.stringify(draft)); } catch { /* retain in memory */ }
+}
+export function discardDraft(id: string) {
+  drafts.delete(id);
+  try { sessionStorage.removeItem(draftKey(id)); } catch { /* storage unavailable */ }
+}
+window.addEventListener('pagehide', () => saveDraft());
 
 /** The code the editor holds: the generated code, or the user's edits to it. */
-export const editorCode = (): string => ed()?.code ?? state.current?.code ?? '';
-/** Whether the user has changed the code in the editor since it was generated. */
-export const hasEdits = (): boolean => !!ed() && ed()!.code !== generated;
-/** Put code back in the editor as the user's own (after an option change regenerated it). */
-export function restoreEdits(code: string) {
-  ed()?.setCode(code);
-  syncActions();
-}
-
+export const editorCode = (): string => fallback.hidden ? (ed()?.code ?? state.current?.code ?? '') : fallback.value;
 /** Put generated code in the editor and point the actions at it. */
-export function showCode(code: string, id: string) {
+export function showCode(code: string, id: string, options: Settings, draft?: string) {
+  settings = options;
   if (ed() && !editorConfigured) { applyWrap(); editorConfigured = true; }
   // A song page's address serves the code as text first (see prerender.ts); the editor replaces it.
   document.getElementById('code-static')?.remove();
   generated = code;
-  ed()?.setCode(code);
+  setText(draft ?? code);
   el.download.download = `${id}.strudel.js`;
-  syncActions(code);
-  lineCount = code.split('\n').length;
-  el.codeLines.textContent = `${lineCount} lines`;
+  syncActions(draft ?? code);
   if (id !== shownId) { shownId = id; setExpanded(false); } // a new song starts folded; recompiles keep the choice
   requestAnimationFrame(syncCap);
 }
 
 /** Forget the shown song while the next one loads: the line count, the "Show all N lines" button and the actions. */
 export function clearCode() {
+  clearTimeout(editTimer);
+  settings = undefined;
+  if (shownId && ed()?.code) ed()?.setCode('');
+  fallback.value = '';
+  fallback.hidden = true;
   shownId = '';
   lineCount = 0;
   el.codeLines.textContent = '';
@@ -64,29 +116,34 @@ const OPEN_TITLE = el.open.title;
  * Point Download and Open at `code` (by default, what the editor holds now). A program longer than a
  * browser takes in a link cannot travel to strudel.cc in the URL: the link is disabled and says why.
  */
-function syncActions(code = editorCode()) {
-  if (code === actionsCode) return;
-  actionsCode = code;
-  if (el.download.href.startsWith('blob:')) URL.revokeObjectURL(el.download.href);
-  el.download.href = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
-  const url = shareUrl(code);
-  if (url.length <= MAX_SHARE_URL) {
+function syncActions(code = editorCode(), materialize = false) {
+  if (code === actionsCode && (!materialize || el.open.getAttribute('href') !== '#')) return;
+  if (actionsCode !== code) {
+    actionsCode = code;
+    if (el.download.href.startsWith('blob:')) URL.revokeObjectURL(el.download.href);
+    el.download.href = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+  }
+  // Base64 needs at least four characters per three input bytes. Avoid allocating
+  // multi-megabyte URLs for impossible shares, and wait for intent on large ones.
+  const tooLarge = code.length * 4 / 3 > MAX_SHARE_URL;
+  const url = tooLarge ? null : (materialize || code.length < 65536 ? shareUrl(code) : '#');
+  if (url && url.length <= MAX_SHARE_URL) {
     el.open.href = url;
     el.open.removeAttribute('aria-disabled');
     el.open.title = OPEN_TITLE;
   } else {
     el.open.removeAttribute('href');
     el.open.setAttribute('aria-disabled', 'true');
-    el.open.title = `This code is too long to open in strudel.cc by link (${Math.round(url.length / 1024 / 1024 * 10) / 10} MB). Download it and paste it into strudel.cc instead.`;
+    el.open.title = `This code is too long to open in strudel.cc by link. Download it and paste it into strudel.cc instead.`;
   }
 }
 // The links follow the editor: refreshed as the pointer or the focus reaches them, and again on the click itself.
 for (const link of [el.open, el.download]) {
-  for (const ev of ['pointerenter', 'focus', 'pointerdown'] as const) link.addEventListener(ev, () => { if (state.current) syncActions(); });
+  for (const ev of ['pointerenter', 'focus', 'pointerdown'] as const) link.addEventListener(ev, () => { if (state.current) syncActions(editorCode(), link === el.open); });
 }
 el.open.addEventListener('click', (e) => {
   if (!state.current) { e.preventDefault(); return; }
-  syncActions();
+  syncActions(editorCode(), true);
   if (el.open.getAttribute('aria-disabled') === 'true') { e.preventDefault(); toast('Too long to open by link: download the code and paste it into strudel.cc', 'error'); }
 });
 

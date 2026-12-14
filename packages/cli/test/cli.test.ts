@@ -36,6 +36,15 @@ describe('strudelify CLI', () => {
     expect(r.out).toContain('setcpm(');
     expect(r.err).toContain('Love Me Do — The Beatles');
   });
+  it('warns about a loop cap and labels a capped arrangement accurately', () => {
+    const loop = cli(['love me do', '--max-bars', '1']);
+    expect(loop.code).toBe(0);
+    expect(loop.err).toContain('--max-bars is ignored for Main loop');
+    const capped = cli(['love me do', '--full-song', '--max-bars', '1']);
+    expect(capped.code).toBe(0);
+    expect(capped.out).toContain('rendering stops at bar');
+    expect(capped.out).not.toContain('Full arrangement: all');
+  });
   it('lists search results and takes its defaults from core', () => {
     const r = cli(['search', 'love']);
     expect([r.code, r.out.split('\t')[0]]).toEqual([0, 'the-beatles--love-me-do']);

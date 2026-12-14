@@ -21,6 +21,7 @@
  *   that riff (see `settle`): a performer's wobble is not a new riff.
  */
 import type { Song, Track, NoteEvent } from './types.js';
+import { audibleTrack } from './audible.js';
 import { barLength, partName } from './midi.js';
 import { gmName, gmLabel, drumName, percName, percTrim, PERC_SAMPLES, NOMINAL_VOLUME } from './gm.js';
 import { ACOUSTIC_DRUMS } from './acoustic-drums.js';
@@ -87,7 +88,7 @@ export function compilePatterns(song: Song, opts: Required<CompileOptions>): str
   const flats = spellsFlats(song.meta);
   const frame: Frame = { grid, bars: range.nBars, tolerance: Math.max(1, Math.floor(OVERLAP_BEATS / step + 1e-9)), seen: { chords: false, voices: false, long: false }, flats };
   const name = uniqueNames();
-  const selected = song.tracks.filter((t) => !t.vocal && (opts.melody || t.role !== 'melody'));
+  const selected = song.tracks.filter((t) => audibleTrack(t) && (opts.melody || t.role !== 'melody'));
   const layers: Layer[] = [];
   for (const t of capTracks(selected.filter((t) => t.role !== 'drums'), opts.maxTracks)) {
     const patch = gmName(t.program).replace(/^gm_/, '');
