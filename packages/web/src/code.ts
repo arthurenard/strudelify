@@ -19,10 +19,18 @@ fallback.hidden = true;
 el.editor.after(fallback);
 
 function setText(code: string) {
-  fallback.hidden = !!ed();
-  el.editor.hidden = !ed();
-  if (ed()) ed()!.setCode(code);
-  else fallback.value = code;
+  const mirror = ed();
+  fallback.hidden = !!mirror;
+  el.editor.hidden = !mirror;
+  if (!mirror) fallback.value = code;
+  else if (mirror.code !== code) {
+    // Off screen, CodeMirror maps the previous viewport through the full
+    // replacement and renders every inserted line. Recompute the viewport
+    // first, keeping the same editor state, settings and change listeners.
+    const view = mirror.editor;
+    if (!view.inView && code.length > 32_768) view.setState(view.state);
+    mirror.setCode(code);
+  }
   countLines(code);
 }
 function countLines(code: string) {

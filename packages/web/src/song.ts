@@ -308,6 +308,7 @@ export function leaveSong() {
   state.loadingId = null;
   clearCode();
   hideBanner();
+  el.toast.hidden = true;
   setStatus('');
   closeSearch();
   void stop(true);

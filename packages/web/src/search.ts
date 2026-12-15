@@ -4,7 +4,7 @@
  */
 import { workerClient } from './worker-client.js';
 import type { BrowserIndex } from './state.js';
-import type { IndexEntry } from '@strudelify/core';
+import { normaliseText, type IndexEntry, type SearchHit } from '@strudelify/core';
 import { el, setStatus, showBanner } from './dom.js';
 import { state } from './state.js';
 import { lookupThumbnail, peekArt, thumbnailUrl, type ArtInfo } from './art.js';
@@ -224,7 +224,7 @@ function renderDefault() {
   if (rows.length) setActiveRow(0, false);
 }
 
-function renderResults(text: string, hits: IndexEntry[]) {
+function renderResults(text: string, hits: SearchHit[]) {
   const tokens = highlightTokens(text);
   const total = state.index?.entries.length ?? 0;
   resetRows();
@@ -232,7 +232,14 @@ function renderResults(text: string, hits: IndexEntry[]) {
 
   // An artist the query names exactly leads; a mere prefix of one ("love" → Loverboy) is listed after
   // the direct title hits when the query reads as a title, so the first row always matches what was typed.
-  const am = artistMatch(text, state.artistIndex);
+  let am = artistMatch(text, state.artistIndex);
+  // An abbreviated credit may have its own small group. Use the complete
+  // catalogue when the index matched the expanded name ahead of it.
+  const first = hits[0];
+  if (am?.exact && first?.match.artist === 'exact' && first.match.title === 'none' && first.match.coverage === 1) {
+    const ranked = state.artistIndex.get(normaliseText(displayArtist(first.artist)));
+    if (ranked && ranked.entries.length > 1) am = { group: ranked, exact: true };
+  }
   const artistFirst = !!am && (am.exact || !queryLooksLikeTitle(text, hits));
   const addArtist = (artist: ArtistGroup, after: boolean) => {
     const songs = tidyHits(byPopularity(artist.entries), '');

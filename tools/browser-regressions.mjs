@@ -31,6 +31,19 @@ const style = async name => {
   await page.select('#code-style', name);
   await wait(before => document.querySelector('#download').href !== before, before);
 };
+// Chrome can create the destination before flushing the blob, especially for
+// multi-megabyte exports. Wait for all UTF-8 bytes, then compare the entire file.
+async function checkDownload(id, expected) {
+  const file = path.join(downloads, id + '.strudel.js');
+  const bytes = Buffer.byteLength(expected);
+  await page.click('#download');
+  for (let i = 0; i < 200; i++) {
+    if (fs.statSync(file, { throwIfNoEntry: false })?.size === bytes) break;
+    await delay(50);
+  }
+  assert.equal(fs.statSync(file, { throwIfNoEntry: false })?.size, bytes, 'download size for ' + id);
+  assert.ok(fs.readFileSync(file, 'utf8') === expected, 'download content for ' + id);
+}
 const edit = async () => page.evaluate(() => {
   const editor = document.querySelector('#editor').editor;
   const text = '// draft\n' + editor.code;
@@ -79,10 +92,7 @@ try {
   await wait(() => document.querySelector('#editor').editor.code.startsWith('// draft'));
   assert.equal(await page.$eval('#code-style', s => s.value), 'source');
   assert.equal(await page.$eval('#code-lines', s => s.textContent), draft.split('\n').length + ' lines');
-  await page.click('#download');
-  const saved = path.join(downloads, first + '.strudel.js');
-  for (let i = 0; i < 100 && !fs.existsSync(saved); i++) await delay(50);
-  assert.equal(fs.readFileSync(saved, 'utf8'), draft);
+  await checkDownload(first, draft);
   await page.focus('#open');
   assert.equal(await page.$eval('#open', a => new TextDecoder().decode(
     Uint8Array.from(atob(decodeURIComponent(a.hash.slice(1))), c => c.charCodeAt(0)))), draft);
@@ -160,6 +170,57 @@ try {
     assert.equal(await page.$eval('#track', el => Number(el.getAttribute('aria-valuenow'))), target);
     await page.click('#play');
     console.log('ok seek during warm-up');
+
+    // Test the visible result, including artist grouping and deduplication after ranking.
+    for (const [query, title, artist] of [
+      ['rock around the clock', /rock around the clock/i, /haley/i],
+      ['chopin nocturne', /^nocturne in /i, /chopin/i],
+      ['a ha', /^take on me$/i, /a-ha/i],
+      ['js bach', /./, /johann sebastian/i],
+      ['cold sweat james brown', /cold sweat.*part 1/i, /brown/i],
+    ]) {
+      await page.focus('#q');
+      await page.$eval('#q', (q, text) => { q.value = text; q.dispatchEvent(new Event('input')); }, query);
+      await wait((name, credit) => {
+        const results = document.querySelector('#results');
+        const label = results.querySelector('.opt .t')?.textContent ?? '';
+        const by = results.querySelector('.opt .a')?.textContent ?? '';
+        const group = results.firstElementChild?.matches('.group') ? results.firstElementChild.textContent : '';
+        return new RegExp(name, 'i').test(label) && new RegExp(credit, 'i').test(group || by);
+      }, title.source, artist.source);
+      await page.keyboard.press('Escape');
+    }
+    console.log('ok ranked search rows and artist groups');
+
+    const long = 'oldfield-mike--tubular-bells';
+    await page.setViewport({ width: 1280, height: 460 });
+    await route(long);
+    await ready(long);
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    await wait(() => !document.querySelector('#editor').editor.editor.inView);
+    await style('source');
+    // Count rendered lines instead of asserting a machine-dependent duration.
+    const stats = await page.$eval('#editor', ({ editor }) => ({
+      chars: editor.code.length, lines: editor.editor.state.doc.lines,
+      rendered: document.querySelectorAll('.cm-line').length,
+      complete: editor.code === editor.editor.state.doc.toString(),
+    }));
+    assert.ok(stats.complete && stats.lines > 1000 && stats.rendered < stats.lines / 2, JSON.stringify(stats));
+    assert.equal(await page.$eval('#open', a => a.getAttribute('aria-disabled')), 'true');
+    await page.$eval('#editor', ({ editor }) => {
+      const end = editor.editor.state.doc.length;
+      editor.editor.dispatch({ changes: { from: end, insert: '\n// tail edit' } });
+    });
+    await style('loop');
+    // A status message can overlap Restore in a short viewport. It is informational only.
+    assert.equal(await page.$eval('#toast', t => t.hidden), true);
+    await page.$eval('#toast', t => { t.textContent = 'Some sounds failed to load. Pause and play to retry.'; t.hidden = false; });
+    assert.equal(await page.$eval('#toast', t => getComputedStyle(t).pointerEvents), 'none');
+    await page.click('#restore');
+    await wait(() => document.querySelector('#editor').editor.code.endsWith('// tail edit'));
+    assert.equal(await page.$eval('#editor', e => e.editor.code.length), stats.chars + '\n// tail edit'.length);
+    await checkDownload(long, await page.$eval('#editor', e => e.editor.code));
+    console.log('ok large editor, tail edit, draft restore and full export', stats);
   }
   assert.deepEqual(errors, []);
 } catch (error) {

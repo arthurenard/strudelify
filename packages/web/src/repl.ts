@@ -28,7 +28,12 @@ export interface StrudelMirror {
   stop(): Promise<void>;
   updateSettings(settings: Record<string, unknown>): void;
   repl: Repl;
-  editor: { requestMeasure?(): void };
+  editor: {
+    readonly inView: boolean;
+    readonly state: unknown;
+    setState(state: unknown): void;
+    requestMeasure?(): void;
+  };
 }
 
 export const editorEl = el.editor as HTMLElement & { editor?: StrudelMirror };

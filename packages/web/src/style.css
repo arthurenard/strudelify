@@ -523,6 +523,7 @@ strudel-editor { display: block; }
   display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: var(--r-pill);
   background: #fff; color: #0b0d12; font-weight: 600; font-size: 14px; box-shadow: var(--shadow-2);
   animation: toast-in 0.2s var(--ease); max-width: calc(100vw - 32px);
+  pointer-events: none; /* status messages must not intercept controls below them */
 }
 .toast svg { width: 16px; height: 16px; color: #0f7a3e; flex: none; }
 .toast.info svg { color: #2b62c9; }

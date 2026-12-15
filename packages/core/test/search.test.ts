@@ -549,6 +549,46 @@ describe('ranking: glued words', () => {
   });
 });
 
+describe('ranking: alternate credits and editions', () => {
+  it('recognises attested initials with either order of the full name, but never guesses between catalogues', () => {
+    const short = song('short', 'Minuet', 'A. B. Lowe');
+    const long = song('long', 'Prelude', 'Lowe Alice Bea', 7);
+    const other = song('other', 'Etude', 'Alice Bea Lowe', 5);
+    const index = createIndex([short, long, other]);
+    expect(index.search('ab lowe').map(h => h.id)).toEqual(['long', 'other', 'short']);
+    expect(index.search('prelude by A.B. Lowe')[0].id).toBe('long');
+    expect(index.resolve('a b lowe').kind).toBe('ambiguous');
+    expect(index.search('ab').some(h => h.id === 'long')).toBe(false);
+    const ambiguous = createIndex([short, long, song('rival', 'Adagio', 'Alex Ben Lowe', 9)]);
+    expect(ambiguous.search('ab lowe')[0].id).toBe('short');
+  });
+
+  it('lets a complete phrase stand without its optional opening words', () => {
+    const index = createIndex([song('cover', 'By the Water', 'Acme'), song('single', '(I Live) By the Water', 'River', 9)]);
+    expect(index.search('by the water')[0].id).toBe('single');
+    expect(index.search('by the water acme')[0].id).toBe('cover');
+  });
+
+  it('does not penalise edition details after an artist and a complete title word', () => {
+    const index = createIndex([
+      song('suite', 'Studybook', 'Alex West'), song('solo', 'Study in D Minor, Op. 25 No. 5', 'West Alex'),
+    ]);
+    expect(index.search('west study')[0].id).toBe('solo');
+    expect(index.search('west studybook')[0].id).toBe('suite');
+  });
+
+  it('can rank the popular first side of a single without folding the parts together', () => {
+    const index = createIndex([
+      song('base', 'River Road', 'Jones Ashley'), song('one', 'River Road - Pt. 1', 'Ashley Jones', 6),
+      song('two', 'River Road - Pt. 2', 'Ashley Jones', 10),
+    ]);
+    expect(index.search('river road ashley jones')[0].id).toBe('one');
+    expect(index.search('river road part 2')[0].id).toBe('two');
+    expect(index.search('river road part 1')[0].id).toBe('one');
+    expect(isDuplicateTitle('River Road', 'River Road - Pt. 1')).toBe(false);
+  });
+});
+
 describe('ranking: artist initials', () => {
   it('finds multi-word artists by their initials, as a catalogue', () => {
     expect(index.search('ccr', 5).map((h) => h.id)).toEqual(['creedence-clearwater-revival--bad-moon-rising', 'creedence-clearwater-revival--proud-mary']);

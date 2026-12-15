@@ -481,6 +481,24 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
     const { key } = artist;
     cataloguePop.set(key, (cataloguePop.get(key) ?? 0) + Math.max(0, e.popularity ?? 0));
   }
+  // A short credit such as "A. B. Smith" also names the full catalogue when the
+  // initials and surname identify a single established catalogue. Credits use both orders.
+  // Match the pair as a unit so bare initials never stand for the whole artist.
+  const shortCredits = new Map<string, string>();
+  for (const { core, key } of artists.values()) {
+    if (core.length !== 3 || cataloguePop.get(key)! < INITIALS_CATALOGUE) continue;
+    for (const [first, middle, last] of [core, [core[1], core[2], core[0]]]) {
+      const initials = first[0] + middle[0];
+      if (!cataloguePop.has(artistKeyOf([initials, last]))) continue;
+      const alias = initials + last;
+      const old = shortCredits.get(alias);
+      shortCredits.set(alias, old === undefined || old === key ? key : '');
+    }
+  }
+  const creditAliases = new Map<string, string[]>();
+  for (const [alias, key] of shortCredits) {
+    if (key) creditAliases.set(key, [...(creditAliases.get(key) ?? []), alias]);
+  }
   /**
    * Runs of adjacent words glued together -> the term ids of the words ("teenspirit" ->
    * teen, spirit; "obladi" -> ob, la, di), plus whole titles ("obladioblada").
@@ -567,6 +585,12 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
         if (!aliasFirst[alias]) aliasFirst[alias] = INITIALS;
         if (!aliases.includes(alias)) aliases.push(alias);
       }
+    }
+    for (const name of creditAliases.get(artistKey) ?? []) {
+      const alias = intern(name);
+      masks.set(alias, (masks.get(alias) ?? 0) | F_ARTIST);
+      if (!aliasFirst[alias]) aliasFirst[alias] = INITIALS;
+      aliases.push(alias);
     }
     const pop = Math.max(0, e.popularity ?? 0);
     for (const [id, m] of masks) {
@@ -804,6 +828,11 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
     // The last word is still being typed unless the query ends with a space.
     const typing = !/\s$/.test(query);
     const toks = stripBy(tokenize(query, typing)).slice(0, MAX_TOKENS);
+    for (let t = 0; t + 1 < toks.length; t++) {
+      if (toks[t].length !== 2) continue;
+      const alias = toks[t] + toks[t + 1];
+      if (shortCredits.get(alias)) toks.splice(t, 2, alias);
+    }
     const n = toks.length;
     if (!n || !limit) return [];
     const shortLast = typing && toks[n - 1].length <= SHORT_LAST_WORD;
@@ -1081,6 +1110,9 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
       const coreN = titleN - doc.lead;
       let titleCovered = allMatched && coreN > 0 && tMatchedCore === coreN && inTitle >= coreN;
       let titleExactQ = titleCovered && coreLetterPerfect;
+      // A complete phrase can stand on its own without a parenthetical lead.
+      // A single word is less distinctive, so retain the full-title preference.
+      if (titleExactQ && doc.lead && coreN > 1 && doc.title.slice(doc.lead).join(' ') === titlePart.join(' ')) titleQual = 1;
       // A title whose last word is still being typed is a prefix, not a full match:
       // "jungle" must not rank Jungleland like the exact title it is not.
       let titleFull = titleCovered && !corePrefixed;
@@ -1147,7 +1179,12 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
       // that is almost always an artist's word in the data is less likely to be the start of
       // a title ("elvis" is not "Elvis Interview" first), or a phrase inside one ("beethoven"
       // is the composer before "Roll Over Beethoven").
-      else if (prefixTitle) titleBonus = 3 + titleQual - 1.5 * titleArtistness;
+      else if (prefixTitle) {
+        // With the artist supplied, identical opening words identify a family of works.
+        // Extra edition or opus details should not penalise the most specific titles.
+        const completeWords = artistNamed && aLetterPerfect && !shortLast && k > 0 && doc.titleStr.startsWith(partStr);
+        titleBonus = 3 + (completeWords ? 1 : titleQual) - 1.5 * titleArtistness;
+      }
       else titleBonus = 2 * titleQual + (titleInQuery ? 2 : phraseInTitle ? 1.5 * (1 - titleArtistness) : 0);
       const titleScore = 4 * qQual + (titleFull && !artistNamed ? 0 : artistQual) + titleBonus;
 
@@ -1169,6 +1206,8 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
         if (!artistFull && shortLast) prior *= SHORT_LAST_WORD_PRIOR;
         const namePart = artistFull || !aLetterPerfect ? artistPart : Math.max(artistPart, wordPrior);
         artistScore = 3.6 * qQualArtist + artistQual + (ARTIST_TIER_BASE + ARTIST_TIER_KNOWN * doc.artistWeight * relative) * namePart * prior;
+        // An exact multi-word credit is stronger evidence than a title still being typed.
+        if (artistFull && n > 1 && aLetterPerfect && artistQual === 1) artistScore += 1;
         if (!shortLast && doc.catalogue > rivalCatalogue) rivalCatalogue = doc.catalogue;
       }
       if ((phraseInTitle || prefixTitle) && !titleFull && doc.pop > rivalPop) rivalPop = doc.pop;
@@ -1228,12 +1267,19 @@ export function createIndex(entries: IndexEntry[]): SongIndex {
       if (list) list.push(i);
       else byArtist.set(key, [i]);
     }
+    // A single may be filed as either the base title or its first side.
+    // Share ranking only for an unqualified query. Keep separate IDs and
+    // resolve explicit part numbers independently.
+    const firstSide = (base: number, part: number) =>
+      out[base].match.title === 'exact' && out[part].match.title === 'prefix' &&
+      docOf(out[part]).titleStr === docOf(out[base]).titleStr + 'part 1 ';
     for (const list of byArtist.values()) {
       if (list.length < 2) continue;
       for (let a = 0; a < list.length; a++) {
-        const da = docs[byId.get(out[list[a]].id)!];
+        const da = docOf(out[list[a]]);
         for (let b = a + 1; b < list.length; b++) {
-          if (!sameSong(da, docs[byId.get(out[list[b]].id)!])) continue;
+          const db = docOf(out[list[b]]);
+          if (!sameSong(da, db) && !firstSide(list[a], list[b]) && !firstSide(list[b], list[a])) continue;
           const best = Math.max(out[list[a]].score, out[list[b]].score);
           out[list[a]].score = best;
           out[list[b]].score = best;
